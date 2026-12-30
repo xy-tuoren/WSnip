@@ -403,7 +403,9 @@ void Settings::build_translation_form(const NamedTranslationProfile& service, co
     button(TestTranslation, L"测试连接", L"Test connection", {16, 467, 138, 497});
     check(TranslationEnabled, L"启用", L"Enabled", {148, 466, 250, 498}, profile.enabled);
     button(SaveTranslation, L"保存服务", L"Save service", {-124, 467, -16, 497});
-    child(L"STATIC", L"", {16, 404, -16, 448}, SS_LEFT | SS_ENDELLIPSIS | SS_NOPREFIX, TranslationStatus);
+    // The two-line status includes setup and recovery instructions. An ellipsis
+    // style forces a single line and hides the action at the end of the message.
+    child(L"STATIC", L"", {16, 404, -16, 448}, SS_LEFT | SS_NOPREFIX, TranslationStatus);
     layout_translation_form(profile.protocol);
 
     column_ = Column::Services;

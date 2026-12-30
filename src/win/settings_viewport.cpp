@@ -96,6 +96,10 @@ Rect Settings::position(Rect area, Column column) const {
     const int width = page_width();
     int left = side_inset(), right = (footer ? view.width() : width) - left;
     const int extra = extra_page_height();
+    if (column == Column::NumberEdit && !colors_.contrast) {
+        area.top += 4;
+        area.bottom -= 4;
+    }
     if (column == Column::Services && !extra) right = left + sidebar_width();
     if (column == Column::Details) {
         if (extra) area = area.offset(0, extra);
@@ -107,7 +111,7 @@ Rect Settings::position(Rect area, Column column) const {
         area = area.offset(0, extra);
     }
     // Shorten the right-hand group as one unit, keeping adjacent button
-    // edges aligned. The outer 40 DIP include the fixed switch and stepper.
+    // edges aligned. Switches and the numeric controls keep their target sizes.
     const bool small_picker = (area.left == -176 && area.right == -16) || area.right == -192;
     const int shrink = !small_picker && column == Column::Body && (selected_tab_ == 0 || selected_tab_ == 2)
         ? std::clamp(units(542) - width, 0, units(56)) : 0;
@@ -359,6 +363,16 @@ LRESULT CALLBACK Settings::follow_focus(HWND window, UINT msg, WPARAM wp, LPARAM
     if (msg == WM_NCDESTROY) RemoveWindowSubclass(window, follow_focus, id);
     auto& owner = *reinterpret_cast<Settings*>(data);
     if (msg == WM_SETFOCUS) owner.reveal(window);
+    if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS) {
+        const int control = GetDlgCtrlID(window);
+        if (const auto* number = capture_number_for(control); number && control == number->edit && !owner.colors_.contrast) {
+            RECT row{};
+            GetWindowRect(window, &row);
+            MapWindowPoints(nullptr, owner.hwnd_, reinterpret_cast<POINT*>(&row), 2);
+            InflateRect(&row, owner.units(56), owner.units(6));
+            InvalidateRect(owner.hwnd_, &row, FALSE);
+        }
+    }
     if (msg == WM_KILLFOCUS && GetDlgCtrlID(window) == RevealTranslationKey)
         owner.reveal_translation_key(false);
     if (GetDlgCtrlID(window) == SelectionHelpId) {

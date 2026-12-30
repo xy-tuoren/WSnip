@@ -28,13 +28,14 @@ public:
     void set_available_update(std::wstring_view version);
     bool capture_registered_shortcut(Hotkey shortcut);
     bool commit_capture_number(HWND field, int step = 0);
+    bool commit_watermark(HWND field);
     bool commit_ocr_limit(HWND control, bool choosing_preset = false);
     HWND window() const { return hwnd_; }
 
 private:
     // Controls stay native siblings so tab order, accessibility and dialog commands
     // continue to work. In a column, positive x values anchor left and negative ones right.
-    enum class Column { Body, Services, Details, Footer };
+    enum class Column { Body, Number, NumberEdit, Services, Details, Footer };
     struct Control {
         HWND window{};
         Rect bounds{};
@@ -111,7 +112,7 @@ private:
     void choice(int id, Rect area, std::initializer_list<const wchar_t*> names, int selected);
     void check(int id, const wchar_t* zh, const wchar_t* en, Rect area, bool selected);
     void button(int id, const wchar_t* zh, const wchar_t* en, Rect area);
-    void capture_number(int id, int step_id, Rect area, const std::wstring& value, bool whole_number);
+    void capture_number(int top, int id, const wchar_t* title, const wchar_t* hint, const wchar_t* unit, const std::wstring& value);
     void paint(HDC print_dc = nullptr);
     void refresh_appearance();
     LRESULT control_colors(HWND control, HDC dc, bool input) const;

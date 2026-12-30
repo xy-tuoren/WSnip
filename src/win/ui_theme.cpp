@@ -1402,60 +1402,37 @@ void draw_themed_edit_frame(HWND control, const UiTheme& theme, int dpi,
     ReleaseDC(control, dc);
 }
 
-void draw_themed_updown(HWND control, HDC dc, const UiTheme& theme, int dpi,
-                        D2D1_COLOR_F surface_bg, UiControlPainter* painter) {
-    RECT r{};
-    GetClientRect(control, &r);
-    if (r.right <= r.left || r.bottom <= r.top) return;
-
+bool draw_step_button(const NMCUSTOMDRAW& draw, const UiTheme& theme, int dpi, bool increase,
+                      UiControlPainter& painter) {
+    RECT rect{};
+    GetClientRect(draw.hdr.hwndFrom, &rect);
+    auto* target = painter.begin(draw.hdc, rect);
+    if (!target) return false;
     const float scale = dpi / 96.0f;
-    const bool enabled = IsWindowEnabled(control) != FALSE;
-    const D2D1_COLOR_F opaque_bg = composite_over(surface_bg, theme.canvas_bg);
-    POINT pt{};
-    GetCursorPos(&pt);
-    ScreenToClient(control, &pt);
-    const bool inside = enabled && PtInRect(&r, pt) != FALSE;
-    const float mid_y = static_cast<float>(r.bottom) * 0.5f;
-    const bool hot_top = inside && static_cast<float>(pt.y) < mid_y;
-    const bool hot_bot = inside && static_cast<float>(pt.y) >= mid_y;
-
-    UiControlPainter local_painter;
-    UiControlPainter& d2d = painter ? *painter : local_painter;
-    if (auto* target = d2d.begin(dc, r)) {
-        target->Clear(opaque_bg);
-        auto* br = d2d.brush(opaque_bg);
-        const D2D1_RECT_F box_f = D2D1::RectF(1.0f, 0.5f, static_cast<float>(r.right) - 0.5f, static_cast<float>(r.bottom) - 0.5f);
-        const float radius = std::min(5.0f * scale, (box_f.right - box_f.left) * 0.45f);
-        const auto rounded = D2D1::RoundedRect(box_f, radius, radius);
-        br->SetColor(theme.control_bg);
-        target->FillRoundedRectangle(rounded, br);
-
-        if (hot_top) {
-            br->SetColor(theme.control_hover);
-            target->FillRectangle(D2D1::RectF(box_f.left + 1.0f, box_f.top + 1.0f, box_f.right - 1.0f, mid_y), br);
-        } else if (hot_bot) {
-            br->SetColor(theme.control_hover);
-            target->FillRectangle(D2D1::RectF(box_f.left + 1.0f, mid_y, box_f.right - 1.0f, box_f.bottom - 1.0f), br);
-        }
-
-        br->SetColor(theme.divider);
-        target->DrawLine(D2D1::Point2F(box_f.left + 1.5f, mid_y), D2D1::Point2F(box_f.right - 1.5f, mid_y), br, 1.0f);
-        br->SetColor(inside ? theme.accent : theme.border_strong);
-        target->DrawRoundedRectangle(rounded, br, std::max(1.0f, 1.0f * scale));
-
-        const float cx = (box_f.left + box_f.right) * 0.5f;
-        const float dx = 3.0f * scale, dy = 1.8f * scale;
-        const float top_cy = (box_f.top + mid_y) * 0.5f;
-        const float bot_cy = (mid_y + box_f.bottom) * 0.5f;
-        const float sw = std::max(1.2f, 1.25f * scale);
-        br->SetColor(enabled ? (hot_top ? theme.accent : theme.ink_secondary) : theme.ink_muted);
-        target->DrawLine(D2D1::Point2F(cx - dx, top_cy + dy * 0.5f), D2D1::Point2F(cx, top_cy - dy * 0.7f), br, sw, d2d.round_stroke());
-        target->DrawLine(D2D1::Point2F(cx, top_cy - dy * 0.7f), D2D1::Point2F(cx + dx, top_cy + dy * 0.5f), br, sw, d2d.round_stroke());
-        br->SetColor(enabled ? (hot_bot ? theme.accent : theme.ink_secondary) : theme.ink_muted);
-        target->DrawLine(D2D1::Point2F(cx - dx, bot_cy - dy * 0.5f), D2D1::Point2F(cx, bot_cy + dy * 0.7f), br, sw, d2d.round_stroke());
-        target->DrawLine(D2D1::Point2F(cx, bot_cy + dy * 0.7f), D2D1::Point2F(cx + dx, bot_cy - dy * 0.5f), br, sw, d2d.round_stroke());
-        d2d.end();
-    }
+    const float w = static_cast<float>(rect.right), h = static_cast<float>(rect.bottom);
+    const bool hot = (draw.uItemState & CDIS_HOT) != 0;
+    const bool pressed = (draw.uItemState & CDIS_SELECTED) != 0;
+    const bool focused = (draw.uItemState & CDIS_FOCUS) != 0 &&
+                         !(SendMessageW(draw.hdr.hwndFrom, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS);
+    const bool disabled = (draw.uItemState & CDIS_DISABLED) != 0;
+    target->Clear(composite_over(theme.card_bg, theme.canvas_bg));
+    // Extend the inner corners past the DC so the button joins the square value field.
+    const float radius = 7.0f * scale;
+    const auto box = D2D1::RoundedRect(D2D1::RectF(increase ? -radius : 0.5f, 0.5f,
+                                      increase ? w - 0.5f : w + radius, h - 0.5f), radius, radius);
+    auto* br = painter.brush(pressed ? theme.seg_active_bg : hot ? theme.control_hover : theme.control_bg);
+    target->FillRoundedRectangle(box, br);
+    br->SetColor(focused ? theme.accent : theme.border_hairline);
+    target->DrawRoundedRectangle(box, br);
+    const float seam = increase ? 0.5f : w - 0.5f;
+    target->DrawLine(D2D1::Point2F(seam, 0), D2D1::Point2F(seam, h), br);
+    br->SetColor(disabled ? theme.ink_muted : hot || pressed ? theme.accent : theme.ink_primary);
+    const float x = w * 0.5f, y = h * 0.5f, arm = 4.0f * scale;
+    target->DrawLine(D2D1::Point2F(x - arm, y), D2D1::Point2F(x + arm, y), br, 1.35f * scale, painter.round_stroke());
+    if (increase)
+        target->DrawLine(D2D1::Point2F(x, y - arm), D2D1::Point2F(x, y + arm), br, 1.35f * scale, painter.round_stroke());
+    painter.end();
+    return true;
 }
 
 void draw_themed_tab_strip(HWND control, HDC dc, const TabStripState& state, const UiTheme& theme, int dpi,

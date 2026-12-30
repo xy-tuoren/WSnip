@@ -50,6 +50,62 @@ void click_settings_button(Settings& settings, HWND button, bool right_edge = fa
     settle(&settings);
 }
 
+void inspect_capture_fields(Settings& settings, const Preferences& prefs, const std::wstring& prefix) {
+    const auto window = settings.window();
+    const auto edit = GetDlgItem(window, DelayId);
+    SetFocus(GetDlgItem(window, WatermarkId));
+    SetFocus(edit);
+    SendMessageW(edit, EM_SETSEL, 0, -1);
+    settle(&settings);
+    check(desktop_test::hosted_view_desktop() && GetForegroundWindow() == window && edit && GetFocus() == edit,
+          "Type only into the private countdown fixture");
+    constexpr WORD sequence[]{'1', '7', VK_RETURN};
+    INPUT keys[2 * std::size(sequence)]{};
+    size_t index = 0;
+    for (const auto key : sequence) {
+        auto& down = keys[index++];
+        down.type = INPUT_KEYBOARD;
+        down.ki.wVk = key;
+        auto& up = keys[index++];
+        up = down;
+        up.ki.dwFlags = KEYEVENTF_KEYUP;
+    }
+    constexpr auto count = static_cast<UINT>(std::size(keys));
+    check(SendInput(count, keys, sizeof(INPUT)) == count, "Type a delay and confirm with Enter");
+    settle(&settings);
+    Preferences saved;
+    saved.load();
+    check(GetFocus() == edit && prefs.delay_seconds == 17 && saved.delay_seconds == 17,
+          "Use the confirmed delay without tabbing out of the input");
+    click_settings_button(settings, GetDlgItem(window, DelayIncreaseId));
+    check(prefs.delay_seconds == 18, "The plus button should increase the delay by a second");
+    click_settings_button(settings, GetDlgItem(window, DelayDecreaseId));
+    saved.load();
+    check(prefs.delay_seconds == 17 && saved.delay_seconds == 17, "The minus button should save the previous delay");
+    check(SetCursorPos(2, 2) != FALSE, "Leave the stepper");
+    settle(&settings);
+    save_view(window, prefix + L"delay");
+
+    const int history = prefs.capture_history_limit;
+    const int duration = prefs.notification_tenths;
+    SetFocus(GetDlgItem(window, NotificationDurationId));
+    settle(&settings);
+    click_settings_button(settings, GetDlgItem(window, HistoryIncreaseId));
+    click_settings_button(settings, GetDlgItem(window, NotificationIncreaseId));
+    saved.load();
+    check(saved.capture_history_limit == history + 5 && saved.notification_tenths == duration + 5,
+          "Increase the history by five captures and the notification by half a second");
+    check(SetCursorPos(2, 2) != FALSE, "Leave the numeric controls");
+    settle(&settings);
+    save_view(window, prefix + L"numbers");
+    click_settings_button(settings, GetDlgItem(window, HistoryDecreaseId));
+    click_settings_button(settings, GetDlgItem(window, NotificationDecreaseId));
+    saved.load();
+    check(saved.capture_history_limit == history && saved.notification_tenths == duration,
+          "Restore the original values with the two minus buttons");
+    check(SetCursorPos(2, 2) != FALSE, "Leave the general settings");
+}
+
 // Exercise both nested menus on the private runner. The form is discarded
 // without saving, testing, fetching models or following a provider link.
 void inspect_preset(Settings& settings, bool local) {
@@ -99,6 +155,21 @@ void inspect_preset(Settings& settings, bool local) {
           !!IsWindowVisible(GetDlgItem(window, OpenProviderConsole)) == !local &&
           !GetWindowTextLengthW(GetDlgItem(window, TranslationKey)) && !GetWindowTextLengthW(GetDlgItem(window, ModelHeaders)),
           "Reflect the preset, focus the relevant field and keep credentials empty");
+    const auto status = GetDlgItem(window, TranslationStatus);
+    wchar_t message[256]{};
+    const int length = GetWindowTextW(status, message, static_cast<int>(std::size(message)));
+    RECT box{};
+    check(length && IsWindowVisible(status) && GetClientRect(status, &box) &&
+          !(GetWindowLongPtrW(status, GWL_STYLE) & (SS_CENTERIMAGE | SS_ELLIPSISMASK)),
+          "Keep the preset guidance visible and allow it to wrap");
+    const auto dc = GetDC(status);
+    check(dc != nullptr, "Measure the preset guidance");
+    const auto old = SelectObject(dc, reinterpret_cast<HFONT>(SendMessageW(status, WM_GETFONT, 0, 0)));
+    auto content = box;
+    const auto height = DrawTextW(dc, message, length, &content, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+    if (old) SelectObject(dc, old);
+    ReleaseDC(status, dc);
+    check(height > 0 && content.right <= box.right && content.bottom <= box.bottom, "Fit all lines of the preset guidance");
 }
 
 void inspect_model_form(Settings& settings, const std::wstring& prefix, bool compact) {
@@ -226,6 +297,7 @@ void hosted_settings_views() {
                 check(settings.open(index), "Visit each settings page");
                 settle();
                 save_view(window, prefix + pages[index]);
+                if (index == 0 && compact) inspect_capture_fields(settings, prefs, prefix);
                 if (index == 2) {
                     const auto toggle = GetDlgItem(window, SelectionBubbleId);
                     const auto help = GetDlgItem(window, SelectionHelpId);

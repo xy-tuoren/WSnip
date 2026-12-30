@@ -374,6 +374,129 @@ void check_service_protocols(HWND window) {
     chooser(initial);
 }
 
+std::wstring control_caption(HWND control, LONG child = CHILDID_SELF, bool description = false) {
+    ComPtr<IAccessible> accessible;
+    check(SUCCEEDED(AccessibleObjectFromWindow(control, msaa::client_id, IID_IAccessible,
+        reinterpret_cast<void**>(accessible.GetAddressOf()))), "Get the accessible settings control");
+    VARIANT self{};
+    self.vt = VT_I4;
+    self.lVal = child;
+    BSTR value{};
+    if (description) accessible->get_accDescription(self, &value);
+    else accessible->get_accName(self, &value);
+    std::wstring text = value ? value : L"";
+    SysFreeString(value);
+    return text;
+}
+
+void check_capture_fields(Settings& settings, Preferences& prefs) {
+    const auto window = settings.window();
+    const auto field = [window](int id) { return GetDlgItem(window, id); };
+    const auto check_number = [&](int edit, int decrease, int increase, int unit, const wchar_t* title, const wchar_t* hint) {
+        check(control_caption(field(edit)) == title && control_caption(field(edit), CHILDID_SELF, true) == hint,
+              "Expose a localized name and range or behavior for each edit");
+        for (const auto button : {decrease, increase}) {
+            const auto action = button == decrease ? prefs.label(L"，减少", L", decrease") : prefs.label(L"，增加", L", increase");
+            check(control_caption(field(button)) == std::wstring(title) + action &&
+                  control_caption(field(button), CHILDID_SELF, true) == hint &&
+                  (GetWindowLongPtrW(field(button), GWL_STYLE) & WS_TABSTOP), "Name each action in the numeric stepper");
+        }
+        const auto minus = client_bounds(field(decrease), window);
+        const auto value = client_bounds(field(edit), window);
+        const auto suffix = client_bounds(field(unit), window);
+        const auto plus = client_bounds(field(increase), window);
+        check(minus.right == value.left && value.right <= suffix.left && suffix.right == plus.left &&
+              minus.width() >= 27 && plus.width() >= 27 && minus.top == plus.top && minus.bottom == plus.bottom,
+              "Keep a horizontal row with separate minus, input, unit and plus targets");
+    };
+    check_number(DelayId, DelayDecreaseId, DelayIncreaseId, DelayUnitId, prefs.label(L"延时截图倒计时", L"Capture delay"),
+                 prefs.label(L"秒，1–60", L"sec, 1–60"));
+    check_number(HistoryLimitId, HistoryDecreaseId, HistoryIncreaseId, HistoryUnitId, prefs.label(L"保留历史截图数量", L"Captures to keep"),
+                 prefs.label(L"张，0 清空历史", L"shots, 0 clears history"));
+    check_number(NotificationDurationId, NotificationDecreaseId, NotificationIncreaseId, NotificationUnitId,
+                 prefs.label(L"通知停留时间", L"Notification duration"), prefs.label(L"秒，0 关闭", L"sec, 0 turns off"));
+    const auto press = [&](int id, WPARAM key) {
+        MSG msg{};
+        msg.hwnd = field(id);
+        msg.message = WM_KEYDOWN;
+        msg.wParam = key;
+        msg.lParam = 1;
+        if (!settings.route(msg)) DispatchMessageW(&msg);
+        SendMessageW(msg.hwnd, WM_KEYUP, key, 0xc0000001);
+    };
+    const auto typed = [&](int id, const wchar_t* value) {
+        SetFocus(field(id));
+        SetWindowTextW(field(id), value);
+        press(id, VK_RETURN);
+        check(GetFocus() == field(id) && IsWindowVisible(window), "Confirm a capture value without leaving its edit");
+    };
+    typed(DelayId, L"17");
+    Preferences saved;
+    saved.load();
+    check(prefs.delay_seconds == 17 && saved.delay_seconds == 17, "Enter must persist the delay before a capture shortcut");
+    press(DelayId, VK_UP);
+    check(prefs.delay_seconds == 18, "Increment the delay one second at a time");
+    press(DelayId, VK_DOWN);
+    check(prefs.delay_seconds == 17, "Decrement the delay one second at a time");
+    SendMessageW(field(DelayDecreaseId), BM_CLICK, 0, 0);
+    check(prefs.delay_seconds == 16, "Apply one click of the minus button");
+    SetFocus(field(DelayIncreaseId));
+    press(DelayIncreaseId, VK_RETURN);
+    check(prefs.delay_seconds == 17, "Reach the plus button from the keyboard and activate it once");
+    typed(DelayId, L"99");
+    press(DelayId, VK_UP);
+    check(prefs.delay_seconds == 60, "Cap the countdown at sixty seconds");
+    typed(DelayId, L"0");
+    press(DelayId, VK_DOWN);
+    typed(DelayId, L"");
+    check(prefs.delay_seconds == 1 && GetWindowTextLengthW(field(DelayId)) == 1, "Restore the last valid number on empty input");
+
+    const auto dpi = GetDpiForWindow(window);
+    RECT frame{};
+    GetWindowRect(window, &frame);
+    SetWindowTextW(field(DelayId), L"31");
+    SendMessageW(field(DelayId), EM_SETSEL, 0, 1);
+    SendMessageW(window, WM_DPICHANGED, MAKEWPARAM(144, 144), reinterpret_cast<LPARAM>(&frame));
+    SetWindowPos(window, nullptr, 0, 0, 750, 620, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOMOVE);
+    const auto delay = field(DelayId);
+    check(GetFocus() == delay && prefs.delay_seconds == 1 && SendMessageW(delay, EM_GETSEL, 0, 0) == MAKELONG(0, 1),
+          "Keep the uncommitted delay selection across a DPI change");
+    const auto units = L"1–60";
+    const auto label = FindWindowExW(window, nullptr, WC_STATICW, units);
+    check(label != nullptr, "Show the allowed duration beside the delay input");
+    const auto dc = GetDC(label);
+    check(dc != nullptr, "Measure the countdown units");
+    const auto old = SelectObject(dc, reinterpret_cast<HFONT>(SendMessageW(label, WM_GETFONT, 0, 0)));
+    SIZE extent{};
+    const auto measured = GetTextExtentPoint32W(dc, units, static_cast<int>(std::wcslen(units)), &extent);
+    if (old) SelectObject(dc, old);
+    ReleaseDC(label, dc);
+    check(measured && client_bounds(label, window).width() >= extent.cx &&
+          intersect(client_bounds(delay, window), client_bounds(label, window)).empty(), "Keep the complete countdown range legible");
+    SetFocus(field(Tabs));
+    saved.load();
+    check(saved.delay_seconds == 31, "Commit the restored delay when moving focus");
+    SendMessageW(window, WM_DPICHANGED, MAKEWPARAM(dpi, dpi), reinterpret_cast<LPARAM>(&frame));
+
+    typed(HistoryLimitId, L"17");
+    press(HistoryLimitId, VK_UP);
+    check(prefs.capture_history_limit == 22, "Keep history increments at five");
+    typed(NotificationDurationId, L"4.5");
+    press(NotificationDurationId, VK_UP);
+    check(prefs.notification_tenths == 50, "Keep half-second notification increments below five seconds");
+    press(NotificationDurationId, VK_UP);
+    check(prefs.notification_tenths == 60, "Keep whole-second notification increments from five seconds");
+
+    typed(WatermarkId, L"test-mark");
+    saved.load();
+    check(prefs.watermark == L"test-mark" && saved.watermark == prefs.watermark,
+          "Enter must persist the watermark before the next capture");
+    typed(WatermarkId, L"");
+    saved.load();
+    check(prefs.watermark == L"WSnip" && saved.watermark == prefs.watermark && GetWindowTextLengthW(field(WatermarkId)) == 5,
+          "Show and save the default watermark when the input is empty");
+}
+
 void scale_while_editing(Settings& settings, Preferences& prefs) {
     const auto window = settings.window();
     const auto before = prefs.watermark;
@@ -511,6 +634,7 @@ void settings_presentation(bool chinese) {
     check(prefs.surface_style == SurfaceStyle::Frosted, "Update surface style when selected");
     shrink_and_scroll(settings);
     scale_while_editing(settings, prefs);
+    check_capture_fields(settings, prefs);
     if (!high_contrast()) {
         const auto box = GetDlgItem(window, WatermarkId);
         for (auto theme : {Appearance::Dark, Appearance::Light}) {
@@ -598,18 +722,7 @@ void settings_header_tests(bool chinese) {
     const auto button = [&](int id) { return GetDlgItem(window, id); };
     const auto click = [&](int id) { SendMessageW(button(id), BM_CLICK, 0, 0); };
     const auto caption = [&](int id, LONG child = CHILDID_SELF, bool description = false) {
-        ComPtr<IAccessible> accessible;
-        check(SUCCEEDED(AccessibleObjectFromWindow(button(id), msaa::client_id, IID_IAccessible,
-            reinterpret_cast<void**>(accessible.GetAddressOf()))), "Get the accessible header control");
-        VARIANT self{};
-        self.vt = VT_I4;
-        self.lVal = child;
-        BSTR value{};
-        if (description) accessible->get_accDescription(self, &value);
-        else accessible->get_accName(self, &value);
-        std::wstring text = value ? value : L"";
-        SysFreeString(value);
-        return text;
+        return control_caption(button(id), child, description);
     };
     for (auto dpi : {96, 144, 120, 192, 96}) {
         const auto u = [dpi](int n) { return MulDiv(n, dpi, 96); };

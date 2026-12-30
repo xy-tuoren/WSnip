@@ -75,6 +75,12 @@ void Settings::release_header() {
             if (const auto button = GetDlgItem(hwnd_, id))
                 header_.accessibility->ClearHwndProps(button, msaa::client_id, CHILDID_SELF, &msaa::description, 1);
         }
+        constexpr std::array numeric{msaa::name, msaa::description};
+        for (const auto& ids : capture_numbers)
+            for (const auto id : {ids.edit, ids.decrease, ids.increase})
+                if (const auto control = GetDlgItem(hwnd_, id))
+                    header_.accessibility->ClearHwndProps(control, msaa::client_id, CHILDID_SELF,
+                                                          numeric.data(), static_cast<int>(numeric.size()));
         constexpr std::array properties{msaa::name, msaa::value};
         for (size_t i = 0; i < prefs_.hotkeys.size(); ++i) {
             if (const auto field = GetDlgItem(hwnd_, ShortcutFirst + static_cast<int>(i)))

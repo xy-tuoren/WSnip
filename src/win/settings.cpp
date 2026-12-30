@@ -77,12 +77,21 @@ void Settings::refresh_appearance() {
     } guard{refreshing_appearance_};
     refreshing_appearance_ = true;
     hide_selection_help();
+    const auto was_contrast = colors_.contrast;
     colors_ = UiTheme::load(prefs_.appearance, prefs_.surface_style);
     colors_.bar_bg = colors_.opaque_bar();
     apply_window_chrome(hwnd_, prefs_.appearance, prefs_.surface_style, SurfaceRole::Window);
     apply_dark_scrollbars(hwnd_, colors_);
-    for (const auto& entry : children_)
+    for (const auto& entry : children_) {
         if (entry.themed_scrollbars) apply_dark_scrollbars(entry.window, colors_);
+        if (entry.column == Column::NumberEdit && was_contrast != colors_.contrast) {
+            const auto style = GetWindowLongPtrW(entry.window, GWL_EXSTYLE);
+            constexpr LONG_PTR edge = WS_EX_CLIENTEDGE;
+            SetWindowLongPtrW(entry.window, GWL_EXSTYLE, colors_.contrast ? style | edge : style & ~edge);
+            SetWindowPos(entry.window, nullptr, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER | SWP_FRAMECHANGED);
+        }
+    }
     if (const auto choice = GetDlgItem(hwnd_, AppearanceId); choice &&
         SendMessageW(choice, CB_GETCURSEL, 0, 0) != static_cast<LRESULT>(prefs_.appearance))
         SendMessageW(choice, CB_SETCURSEL, static_cast<WPARAM>(prefs_.appearance), 0);
@@ -90,6 +99,12 @@ void Settings::refresh_appearance() {
         SendMessageW(surface, CB_GETCURSEL, 0, 0) != static_cast<LRESULT>(prefs_.surface_style))
         SendMessageW(surface, CB_SETCURSEL, static_cast<WPARAM>(prefs_.surface_style), 0);
     refresh_header();
+    // Contrast mode switches the header to two rows at a different width.
+    // Move the existing controls so a pending edit keeps its text and selection.
+    if (was_contrast != colors_.contrast && tab_) {
+        update_viewport();
+        if (const auto focused = GetFocus(); IsChild(hwnd_, focused)) reveal(focused);
+    }
     RedrawWindow(hwnd_, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_FRAME);
 }
 
@@ -220,13 +235,6 @@ LRESULT Settings::message(UINT msg, WPARAM wp, LPARAM lp) {
             selected_tab_ = selected;
             PostMessageW(hwnd_, WM_APP + 41, 0, 0);
         }
-        if (!building_ && notice.code == UDN_DELTAPOS &&
-            (notice.idFrom == HistoryLimitStepId || notice.idFrom == NotificationDurationStepId)) {
-            const auto delta = reinterpret_cast<const NMUPDOWN*>(lp)->iDelta;
-            const auto field = notice.idFrom == HistoryLimitStepId ? HistoryLimitId : NotificationDurationId;
-            commit_capture_number(GetDlgItem(hwnd_, field), (delta > 0) - (delta < 0));
-            return TRUE;
-        }
         break;
     }
     case WM_APP + 41:
@@ -326,7 +334,7 @@ HWND Settings::child(const wchar_t* type, const wchar_t* text, Rect area, DWORD 
     const bool toggle = _wcsicmp(type, WC_BUTTONW) == 0 && !settings_header_item(id) &&
                         ((style & BS_TYPEMASK) == BS_AUTOCHECKBOX || (style & BS_TYPEMASK) == BS_RADIOBUTTON);
     if (id == Tabs || toggle || _wcsicmp(type, WC_COMBOBOXW) == 0 || _wcsicmp(type, HOTKEY_CLASSW) == 0 ||
-        _wcsicmp(type, WC_EDITW) == 0 || _wcsicmp(type, UPDOWN_CLASSW) == 0)
+        _wcsicmp(type, WC_EDITW) == 0)
         SetWindowSubclass(control, paint_control, 1, reinterpret_cast<DWORD_PTR>(this));
     // Combo boxes keep their scrollbar on a separate popup, even when WS_VSCROLL is absent.
     const bool themed_scrollbars = _wcsicmp(type, WC_COMBOBOXW) == 0 || _wcsicmp(type, WC_EDITW) == 0 ||
@@ -369,44 +377,58 @@ void Settings::button(int id, const wchar_t* zh, const wchar_t* en, Rect area) {
     child(L"BUTTON", prefs_.label(zh, en), area, BS_PUSHBUTTON | WS_TABSTOP, id);
 }
 
-void Settings::capture_number(int id, int step_id, Rect area, const std::wstring& value, bool whole_number) {
-    const Rect input{area.left, area.top, area.right - 18, area.bottom};
-    const auto edit = child(L"EDIT", value.c_str(), input, WS_TABSTOP | ES_AUTOHSCROLL | (whole_number ? ES_NUMBER : 0),
-                            id, WS_EX_CLIENTEDGE);
-    SendMessageW(edit, EM_SETLIMITTEXT, whole_number ? 3 : 9, 0);
-    const auto step = child(UPDOWN_CLASSW, L"", {input.right, area.top, area.right, area.bottom}, UDS_ARROWKEYS, step_id);
-    SendMessageW(step, UDM_SETBUDDY, reinterpret_cast<WPARAM>(edit), 0);
-    SendMessageW(step, UDM_SETRANGE32, static_cast<WPARAM>(-1), 1);
-    SendMessageW(step, UDM_SETPOS32, 0, 0);
-}
-
 bool Settings::commit_capture_number(HWND field, int step) {
     if (!field || GetParent(field) != hwnd_ || building_) return false;
     const int id = GetDlgCtrlID(field);
-    if (id != HistoryLimitId && id != NotificationDurationId) return false;
+    const bool delay = id == DelayId;
     const bool history = id == HistoryLimitId;
-    auto& stored = history ? prefs_.capture_history_limit : prefs_.notification_tenths;
+    const bool duration = id == NotificationDurationId;
+    if (!delay && !history && !duration) return false;
+    auto& stored = delay ? prefs_.delay_seconds : history ? prefs_.capture_history_limit : prefs_.notification_tenths;
     wchar_t input[12]{}, *end{};
     GetWindowTextW(field, input, static_cast<int>(std::size(input)));
-    const double parsed = history ? static_cast<double>(std::wcstol(input, &end, 10)) : std::wcstod(input, &end);
+    const double parsed = duration ? std::wcstod(input, &end) : static_cast<double>(std::wcstol(input, &end, 10));
     const bool digits = end != input;
     while (std::iswspace(*end)) ++end;
-    const int maximum = history ? static_cast<int>(CaptureHistory::maximum) : maximum_notification_tenths;
+    const int minimum = delay ? 1 : 0;
+    const int maximum = delay ? 60 : history ? static_cast<int>(CaptureHistory::maximum) : maximum_notification_tenths;
     auto value = stored;
     if (digits && !*end && std::isfinite(parsed))
-        value = static_cast<int>(std::lround(std::clamp(history ? parsed : parsed * 10, 0.0, static_cast<double>(maximum))));
-    const int increment = history || value < 50 || (value == 50 && step < 0) ? 5 : 10;
-    value = std::clamp(value + step * increment, 0, maximum);
+        value = static_cast<int>(std::lround(std::clamp(duration ? parsed * 10 : parsed,
+                                                       static_cast<double>(minimum), static_cast<double>(maximum))));
+    const bool whole_second = duration && (value > 50 || (value == 50 && step >= 0));
+    const int increment = delay ? 1 : whole_second ? 10 : 5;
+    value = std::clamp(value + step * increment, minimum, maximum);
+    bool failed = false;
     if (value != stored) {
         const auto previous = std::exchange(stored, value);
-        if (prefs_.save()) PostMessageW(host_, capture_behavior_changed, history ? TRUE : FALSE, 0);
-        else {
+        if (!prefs_.save()) {
             stored = previous;
-            MessageBoxW(hwnd_, prefs_.label(L"无法保存此设置。", L"Couldn't save this setting."), L"WSnip", MB_OK | MB_ICONWARNING);
+            failed = true;
+        } else if (!delay) PostMessageW(host_, capture_behavior_changed, history ? TRUE : FALSE, 0);
+    }
+    const auto text = duration ? duration_field_text(stored) : std::to_wstring(stored);
+    if (std::wstring_view(input) != text) SetWindowTextW(field, text.c_str());
+    // Showing the warning can move focus and synchronously trigger another commit.
+    if (failed) MessageBoxW(hwnd_, prefs_.label(L"无法保存此设置。", L"Couldn't save this setting."), L"WSnip", MB_OK | MB_ICONWARNING);
+    return true;
+}
+
+bool Settings::commit_watermark(HWND field) {
+    if (!field || field != watermark_ || building_) return false;
+    wchar_t input[watermark_text_limit + 1]{};
+    GetWindowTextW(field, input, static_cast<int>(std::size(input)));
+    const auto value = *input ? input : L"WSnip";
+    bool failed = false;
+    if (prefs_.watermark != value) {
+        auto previous = std::exchange(prefs_.watermark, value);
+        if (!prefs_.save()) {
+            prefs_.watermark = std::move(previous);
+            failed = true;
         }
     }
-    const auto text = history ? std::to_wstring(stored) : duration_field_text(stored);
-    if (std::wstring_view(input) != text) SetWindowTextW(field, text.c_str());
+    if (prefs_.watermark != input) SetWindowTextW(field, prefs_.watermark.c_str());
+    if (failed) MessageBoxW(hwnd_, prefs_.label(L"无法保存此设置。", L"Couldn't save this setting."), L"WSnip", MB_OK | MB_ICONWARNING);
     return true;
 }
 
@@ -578,6 +600,12 @@ void Settings::transfer_preferences(bool exporting) try {
 void Settings::command(int id, WORD notice, HWND control) {
     if (id == IDCANCEL || (id == CloseId && notice == BN_CLICKED)) { close(); return; }
     if (notice == BN_CLICKED && header_command(id)) return;
+    if (const auto* number = capture_number_for(id); number && id != number->edit) {
+        const auto edit = GetDlgItem(hwnd_, number->edit);
+        if (id == number->unit && notice == STN_CLICKED) SetFocus(edit);
+        else if (notice == BN_CLICKED) commit_capture_number(edit, number->step(id));
+        return;
+    }
     if (notice == BN_CLICKED && (id == HotkeyStatusId || id == SelectionStatusId || id == ServiceSettingsId)) {
         const int next = id == HotkeyStatusId ? 1 : id == SelectionStatusId ? 2 : 3;
         if (next == 1) canvas_shortcuts_page_ = false;
@@ -595,7 +623,7 @@ void Settings::command(int id, WORD notice, HWND control) {
             set_language_choice(control, prefs_.translation_target_choice(), prefs_.translation_style);
         return;
     }
-    if (notice == EN_KILLFOCUS && commit_capture_number(control)) return;
+    if (notice == EN_KILLFOCUS && (commit_capture_number(control) || commit_watermark(control))) return;
     if (selected_tab_ == 1 && shortcut_command(id, notice)) return;
     if (notice == BN_CLICKED && (id == TestOcr || id == TestFormula)) {
         start_recognition_test(id == TestFormula ? OcrMode::Formula : OcrMode::Text);
@@ -785,22 +813,23 @@ void Settings::command(int id, WORD notice, HWND control) {
             if (!error) ShellExecuteW(hwnd_, L"open", prefs_.folder.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
             return;
         } else return;
-    } else if (notice == EN_KILLFOCUS && id == DelayId) {
-        wchar_t input[4]{};
-        GetWindowTextW(control, input, static_cast<int>(std::size(input)));
-        if (*input) prefs_.delay_seconds = std::clamp(_wtoi(input), 1, 60);
-        SetWindowTextW(control, std::to_wstring(prefs_.delay_seconds).c_str());
-    } else if (notice == EN_KILLFOCUS && id == WatermarkId) {
-        wchar_t input[121]{};
-        GetWindowTextW(control, input, static_cast<int>(std::size(input)));
-        prefs_.watermark = *input ? input : L"WSnip";
-        SetWindowTextW(control, prefs_.watermark.c_str());
     } else return;
     prefs_.save();
 }
 
 bool Settings::route(MSG& message) {
     if (!hwnd_ || (message.hwnd != hwnd_ && !IsChild(hwnd_, message.hwnd))) return false;
+    if (message.message == WM_KEYDOWN && message.hwnd != hwnd_) {
+        const auto id = GetDlgCtrlID(message.hwnd);
+        if (const auto* number = capture_number_for(id)) {
+            if (id == number->edit && (message.wParam == VK_UP || message.wParam == VK_DOWN))
+                return commit_capture_number(message.hwnd, message.wParam == VK_UP ? 1 : -1);
+            if (number->step(id) && message.wParam == VK_RETURN) {
+                SendMessageW(message.hwnd, BM_CLICK, 0, 0);
+                return true;
+            }
+        }
+    }
     const bool help = message.hwnd != hwnd_ && GetDlgCtrlID(message.hwnd) == SelectionHelpId;
     if (help && message.message == WM_KEYDOWN && message.wParam == VK_RETURN) {
         if (!(message.lParam & (1LL << 30))) show_selection_help(true);
@@ -833,7 +862,8 @@ bool Settings::route(MSG& message) {
             SendMessageW(hwnd_, WM_CLOSE, 0, 0);
             return true;
         }
-        if (message.wParam == VK_RETURN && (commit_capture_number(message.hwnd) || commit_ocr_limit(message.hwnd))) return true;
+        if (message.wParam == VK_RETURN &&
+            (commit_capture_number(message.hwnd) || commit_watermark(message.hwnd) || commit_ocr_limit(message.hwnd))) return true;
     }
     return IsDialogMessageW(hwnd_, &message) != FALSE;
 }

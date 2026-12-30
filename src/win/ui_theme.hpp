@@ -183,8 +183,8 @@ void draw_themed_combo(HWND control, HDC dc, HFONT font, const UiTheme& theme, i
 void draw_themed_edit_frame(HWND control, const UiTheme& theme, int dpi,
                             D2D1_COLOR_F surface_bg, UiControlPainter* painter = nullptr);
 
-void draw_themed_updown(HWND control, HDC dc, const UiTheme& theme, int dpi,
-                        D2D1_COLOR_F surface_bg, UiControlPainter* painter = nullptr);
+bool draw_step_button(const NMCUSTOMDRAW& draw, const UiTheme& theme, int dpi, bool increase,
+                      UiControlPainter& painter);
 
 struct TabStripState {
     HFONT normal{}, selected{};

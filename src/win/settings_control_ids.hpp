@@ -15,7 +15,7 @@ enum ControlId {
     ShortcutPresetChoice = 180, ApplyShortcutPreset, ShortcutAudit, GlobalShortcutsEnabled,
     SwitchShortcutPage, ResetCanvasShortcuts, CanvasShortcutStatus, PinGlowId, CanvasShortcutFirst = 200,
     WebhookBodyLabel = 260, WebhookBody, WebhookPathLabel, WebhookPath, WebhookPrivacy,
-    HistoryLimitId, HistoryLimitStepId, NotificationDurationId, NotificationDurationStepId, TranslationBackupId, TestTranslation,
+    HistoryLimitId, HistoryIncreaseId, NotificationDurationId, NotificationIncreaseId, TranslationBackupId, TestTranslation,
     OcrAutoLineLimit, OcrAutoCharacterLimit, OcrAutoTable, OcrAutoLargeRegion, DefaultOcrEngine, DefaultFormulaEngine, FormulaWrapId,
     TestOcr, TestFormula, RecognitionTestStatus, ScreenshotTranslationReviewId,
     ShowTrayIconId, TranslateWindowPositionId, SurfaceStyleId, QuickTipsId, CustomizeSelectionActionsId,
@@ -27,9 +27,27 @@ enum ControlId {
     ServiceTemplateFirst, ServiceTemplateLast = ServiceTemplateFirst + 5, CaptureToolId, CaliperShortcutLabel,
     ModelHeadersLabel, ModelHeaders, SelectionActionsSummaryId,
     ModelPresetLabel, ModelAdvanced, TranslationNameLabel, PasteTranslationKey, RevealTranslationKey, TranslationServiceHeading,
-    TranslationServiceSubtitle,
+    TranslationServiceSubtitle, DelayIncreaseId, DelayDecreaseId, HistoryDecreaseId, NotificationDecreaseId,
+    DelayUnitId, HistoryUnitId, NotificationUnitId,
 };
 static_assert(TranslationTmtRegion < ShortcutFirst);
+
+struct CaptureNumberIds {
+    int edit, decrease, increase, unit;
+    constexpr int step(int id) const { return id == increase ? 1 : id == decrease ? -1 : 0; }
+};
+
+inline constexpr CaptureNumberIds capture_numbers[]{
+    {DelayId, DelayDecreaseId, DelayIncreaseId, DelayUnitId},
+    {HistoryLimitId, HistoryDecreaseId, HistoryIncreaseId, HistoryUnitId},
+    {NotificationDurationId, NotificationDecreaseId, NotificationIncreaseId, NotificationUnitId},
+};
+
+constexpr const CaptureNumberIds* capture_number_for(int id) {
+    for (const auto& ids : capture_numbers)
+        if (id == ids.edit || id == ids.unit || ids.step(id)) return &ids;
+    return nullptr;
+}
 
 constexpr bool service_template_button(int id) {
     return id >= ServiceTemplateFirst && id <= ServiceTemplateLast;

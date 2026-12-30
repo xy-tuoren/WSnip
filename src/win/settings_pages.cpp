@@ -36,6 +36,43 @@ std::wstring selection_summary(const Preferences& prefs) {
 }
 } // namespace
 
+void Settings::capture_number(int top, int id, const wchar_t* title, const wchar_t* hint, const wchar_t* unit,
+                              const std::wstring& value) {
+    const auto* ids = capture_number_for(id);
+    if (!ids) return;
+    // Keep the same right alignment and full-size targets even on a narrow page.
+    const auto previous = column_;
+    column_ = Column::Number;
+    const int left = -16 - (prefs_.chinese() ? 138 : 156);
+    const int seam = prefs_.chinese() ? -85 : id == HistoryLimitId ? -98 : -94;
+    child(WC_STATICW, title, {18, top + 8, -276, top + 36}, SS_CENTERIMAGE);
+    child(WC_STATICW, hint, {-268, top + 8, left - 8, top + 36}, SS_RIGHT | SS_CENTERIMAGE, FormDetailId);
+    const auto minus = child(WC_BUTTONW, L"−", {left, top + 8, left + 28, top + 36}, BS_PUSHBUTTON | WS_TABSTOP, ids->decrease);
+    column_ = Column::NumberEdit;
+    const auto edit = child(WC_EDITW, value.c_str(), {left + 28, top + 8, seam - 4, top + 36},
+                            WS_TABSTOP | ES_AUTOHSCROLL | ES_RIGHT | (id == NotificationDurationId ? 0 : ES_NUMBER),
+                            id, colors_.contrast ? WS_EX_CLIENTEDGE : 0);
+    column_ = Column::Number;
+    SendMessageW(edit, EM_SETLIMITTEXT, id == DelayId ? 2 : id == HistoryLimitId ? 3 : 9, 0);
+    SendMessageW(edit, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(units(2), 0));
+    SendMessageW(edit, WM_SETFONT, reinterpret_cast<WPARAM>(label_font_), FALSE);
+    const auto suffix = child(WC_STATICW, unit, {seam, top + 10, -44, top + 34},
+                              SS_CENTERIMAGE | SS_NOPREFIX | SS_NOTIFY, ids->unit);
+    SendMessageW(suffix, WM_SETFONT, reinterpret_cast<WPARAM>(detail_font_), FALSE);
+    const auto plus = child(WC_BUTTONW, L"+", {-44, top + 8, -16, top + 36}, BS_PUSHBUTTON | WS_TABSTOP, ids->increase);
+    column_ = previous;
+    if (header_.accessibility) {
+        const std::wstring description = std::wstring(unit) + prefs_.label(L"，", L", ") + hint;
+        const auto describe = [&](HWND control, const std::wstring& name) {
+            header_.accessibility->SetHwndPropStr(control, msaa::client_id, CHILDID_SELF, msaa::name, name.c_str());
+            header_.accessibility->SetHwndPropStr(control, msaa::client_id, CHILDID_SELF, msaa::description, description.c_str());
+        };
+        describe(edit, title);
+        describe(minus, std::wstring(title) + prefs_.label(L"，减少", L", decrease"));
+        describe(plus, std::wstring(title) + prefs_.label(L"，增加", L", increase"));
+    }
+}
+
 int Settings::section(const wchar_t* zh, const wchar_t* en, int rows) {
     const int top = sections_.empty() ? 42 : sections_.back().bottom + 44;
     const int bottom = top + rows * row_height;
@@ -129,11 +166,8 @@ void Settings::build_general() {
            prefs_.label(L"复制并保存", L"Copy & save")}, static_cast<int>(prefs_.fullscreen_action));
     check(SaveAt100PercentId, L"按 100% 缩放尺寸保存截图", L"Save at 100% display scale", toggle(capture + 88), prefs_.save_at_100_percent);
     check(ClipboardPathsId, L"终端粘贴路径", L"Paste paths in terminals", toggle(capture + 132), prefs_.adaptive_image_clipboard);
-    label(L"延时截图倒计时", L"Capture delay", row_title(capture + 176));
-    const auto delay = child(WC_EDITW, std::to_wstring(prefs_.delay_seconds).c_str(), {-192, capture + 184, -130, capture + 212},
-        ES_NUMBER | ES_CENTER | WS_TABSTOP, DelayId, WS_EX_CLIENTEDGE);
-    SendMessageW(delay, EM_SETLIMITTEXT, 2, 0);
-    label(L"秒（1–60）", L"seconds (1–60)", {-120, capture + 184, -16, capture + 212});
+    capture_number(capture + 176, DelayId, prefs_.label(L"延时截图倒计时", L"Capture delay"),
+                   L"1–60", prefs_.label(L"秒", L"sec"), std::to_wstring(prefs_.delay_seconds));
     label(L"快捷水印", L"Watermark", row_title(capture + 220));
     watermark_ = child(WC_EDITW, prefs_.watermark.c_str(), action(capture + 220, 276),
                        ES_AUTOHSCROLL | WS_TABSTOP, WatermarkId, WS_EX_CLIENTEDGE);
@@ -156,15 +190,10 @@ void Settings::build_general() {
     label(L"右下角预览速览卡", L"Quick preview", row_title(shelf + 176));
     choice(QuickPreviewId, picker(shelf + 176), {prefs_.label(L"关闭", L"Off"),
            prefs_.label(L"保存与录屏", L"Saves & video"), prefs_.label(L"全部截图", L"All captures")}, static_cast<int>(prefs_.quick_preview));
-    label(L"保留历史截图数量", L"Captures to keep", row_title(shelf + 220));
-    capture_number(HistoryLimitId, HistoryLimitStepId, {-116, shelf + 228, -16, shelf + 256}, std::to_wstring(prefs_.capture_history_limit), true);
-    child(WC_STATICW, prefs_.label(L"0 清空历史", L"0 clears history"), {-280, shelf + 228, -128, shelf + 256},
-          SS_RIGHT | SS_CENTERIMAGE, FormDetailId);
-    label(L"通知停留时间", L"Notification duration", row_title(shelf + 264));
-    capture_number(NotificationDurationId, NotificationDurationStepId, {-116, shelf + 272, -16, shelf + 300},
-                   duration_field_text(prefs_.notification_tenths), false);
-    child(WC_STATICW, prefs_.label(L"秒（0 关闭）", L"seconds (0 off)"), {-280, shelf + 272, -128, shelf + 300},
-          SS_RIGHT | SS_CENTERIMAGE, FormDetailId);
+    capture_number(shelf + 220, HistoryLimitId, prefs_.label(L"保留历史截图数量", L"Captures to keep"),
+                   prefs_.label(L"0 清空历史", L"0 clears history"), prefs_.label(L"张", L"shots"), std::to_wstring(prefs_.capture_history_limit));
+    capture_number(shelf + 264, NotificationDurationId, prefs_.label(L"通知停留时间", L"Notification duration"),
+                   prefs_.label(L"0 关闭", L"0 turns off"), prefs_.label(L"秒", L"sec"), duration_field_text(prefs_.notification_tenths));
 
     const int config = section(L"配置与诊断", L"Configuration and diagnostics", 2);
     label(L"备份与迁移配置", L"Backup and migration", row_title(config));
@@ -411,6 +440,17 @@ void Settings::draw_page(ID2D1RenderTarget& target) {
                 line(left + units(16), right - units(16), y);
         }
         if (selected_tab_ == 0 && !sections_.empty()) {
+            if (!t.contrast) {
+                for (const auto& field : children_) {
+                    if (field.column != Column::NumberEdit) continue;
+                    const auto bounds = field.bounds;
+                    const Rect middle{right + units(bounds.left), units(bounds.top), right - units(44), units(bounds.bottom)};
+                    pen.fill(middle, t.input_bg);
+                    const auto ink = GetFocus() == field.window ? t.accent : t.border_hairline;
+                    pen.fill({middle.left, middle.top, middle.right, middle.top + 1}, ink);
+                    pen.fill({middle.left, middle.bottom - 1, middle.right, middle.bottom}, ink);
+                }
+            }
             for (int index = 0; index < 2; ++index) {
                 const auto ink = integrations_[index] == Integration::On ? t.success :
                                  integrations_[index] == Integration::Conflict ? t.warning : t.ink_muted;

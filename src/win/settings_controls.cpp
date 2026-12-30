@@ -43,11 +43,13 @@ LRESULT Settings::control_colors(HWND control, HDC dc, bool input) const {
     const auto id = GetDlgCtrlID(control);
     // Read-only edits ask for the static brush too; the sidebar service list sits directly on card_bg.
     const bool is_edit = id != FolderId && ((input && id != TranslationServiceListId) || class_is(control, WC_EDITW));
-    const auto background = is_edit ? field_background(theme)
+    const auto* number = capture_number_for(id);
+    const bool suffix = number && number->unit == id;
+    const auto background = is_edit || suffix ? field_background(theme)
                           : settings_footer_item(id) ? theme.bar_bg
                           : id == ShortcutHelpId || id == CanvasShortcutStatus || id == OcrCloudNotice ? theme.canvas_bg
                           : theme.card_bg;
-    const bool secondary = id == FolderId || id == FormDetailId || id == OcrCloudNotice || id == RecognitionTestStatus ||
+    const bool secondary = suffix || id == FolderId || id == FormDetailId || id == OcrCloudNotice || id == RecognitionTestStatus ||
                            id == ShortcutHelpId || id == CanvasShortcutStatus || id == TranslationPrivacy ||
                            id == SelectionActionsSummaryId ||
                            (selected_tab_ == 3 && class_is(control, WC_STATICW) &&
@@ -63,6 +65,8 @@ bool Settings::draw_button(const NMCUSTOMDRAW& draw) const {
     const auto id = GetDlgCtrlID(draw.hdr.hwndFrom);
     if (settings_header_item(id)) return id != Tabs && draw_header_button(draw, theme);
     if (service_template_button(id) || id == ModelAdvanced) return draw_service_action(draw);
+    if (const auto* number = capture_number_for(id); number && number->step(id))
+        return draw_step_button(draw, theme, dpi_, number->step(id) > 0, ui_painter_);
     if (id == LlmPresetMenu) {
         draw_option(draw.hdr.hwndFrom, draw.hdc);
         return true;
@@ -354,7 +358,6 @@ LRESULT CALLBACK Settings::paint_control(HWND window, UINT msg, WPARAM wp, LPARA
         return result;
     }
     const bool is_combo = class_is(window, WC_COMBOBOXW);
-    const bool is_updown = class_is(window, UPDOWN_CLASSW);
     if (is_combo && settings_segmented(GetDlgCtrlID(window))) {
         if (msg == WM_MOUSEMOVE) {
             TRACKMOUSEEVENT leave{sizeof(leave), TME_LEAVE, window, 0};
@@ -379,7 +382,7 @@ LRESULT CALLBACK Settings::paint_control(HWND window, UINT msg, WPARAM wp, LPARA
             return 0;
         }
     }
-    if ((is_combo || is_updown || toggle) && msg == WM_ERASEBKGND) return 1;
+    if ((is_combo || toggle) && msg == WM_ERASEBKGND) return 1;
     if (msg == WM_NCPAINT && (GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_CLIENTEDGE)) {
         owner.draw_field_frame(window);
         return 0;
@@ -391,15 +394,6 @@ LRESULT CALLBACK Settings::paint_control(HWND window, UINT msg, WPARAM wp, LPARA
     }
     if (is_combo && (msg == CB_SETCURSEL || msg == CB_RESETCONTENT || msg == WM_LBUTTONUP ||
                      msg == WM_MOUSEMOVE || msg == WM_MOUSELEAVE || msg == WM_CAPTURECHANGED || msg == WM_SETTEXT)) {
-        const auto result = DefSubclassProc(window, msg, wp, lp);
-        if (IsWindow(window)) InvalidateRect(window, nullptr, FALSE);
-        return result;
-    }
-    if (is_updown && (msg == WM_MOUSEMOVE || msg == WM_MOUSELEAVE || msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP)) {
-        if (msg == WM_MOUSEMOVE) {
-            TRACKMOUSEEVENT tme{sizeof(tme), TME_LEAVE, window, 0};
-            TrackMouseEvent(&tme);
-        }
         const auto result = DefSubclassProc(window, msg, wp, lp);
         if (IsWindow(window)) InvalidateRect(window, nullptr, FALSE);
         return result;
@@ -444,9 +438,6 @@ LRESULT CALLBACK Settings::paint_control(HWND window, UINT msg, WPARAM wp, LPARA
             try { owner.draw_shortcut(window, dc); }
             catch (...) { DefSubclassProc(window, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(dc), PRF_CLIENT); }
             RestoreDC(dc, saved);
-        } else if (is_updown) {
-            const auto& theme = owner.colors_;
-            draw_themed_updown(window, dc, theme, owner.dpi_, theme.card_bg, &owner.ui_painter_);
         } else {
             owner.draw_option(window, dc);
         }
