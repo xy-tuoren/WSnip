@@ -189,6 +189,16 @@ void sensitive_regions() {
     check(rejoined.size() == 4 && rejoined[0].contains({90, 17}) && rejoined[1].contains({90, 67}) &&
           rejoined[2].contains({90, 107}) && rejoined[3].left > 300,
           "Recover fragmented fields without turning another reading of localhost into a mask");
+    const std::array endpoints{
+        OcrLine{{60, 16, 250, 36}, L"1 27.0.0.1:80"},
+        OcrLine{{60, 66, 250, 86}, L"12 7 . 0 . 0 . 1 : 31 28"},
+        OcrLine{{60, 116, 250, 136}, L"27.0.0.1:80"},
+        OcrLine{{60, 166, 250, 186}, L"1 27.0.0.18:80"},
+        OcrLine{{60, 199, 250, 218}, L"1 27.0.0.1:65536"},
+    };
+    const auto remote = sensitive_text_boxes(endpoints, region);
+    check(remote.size() == 3 && remote[0].contains({96, 120}) && remote[1].contains({96, 170}) &&
+          remote[2].contains({96, 208}), "Keep a split localhost with a valid port out of IPv4 suffix matches");
     const std::array columns{
         OcrLine{{10, 24, 316, 45}, L"build 2 311 324 2211"},
         OcrLine{{10, 72, 316, 93}, L"abc @ example"},
@@ -204,6 +214,11 @@ void sensitive_regions() {
     const auto email_only = sensitive_text_boxes(std::span(&inline_address, 1), region);
     check(email_only.size() == 1 && email_only[0].left > 50 && email_only[0].right < 233,
           "Preserve adjacent words around an intact email address");
+    const OcrLine label_dot{{20, 19, 294, 39}, L"Case . 17@work.example", {
+        {{20, 19, 60, 39}, L"Case"}, {{63, 27, 66, 30}, L"."}, {{80, 19, 294, 39}, L"17@work.example"}}};
+    const auto after_label = sensitive_text_boxes(std::span(&label_dot, 1), region);
+    check(after_label.size() == 1 && after_label[0].left > 66 && after_label[0].left <= 80,
+          "Keep a label bullet separated by a word space outside the email mask");
     const OcrLine interrupted_email{{20, 19, 294, 39}, L"qa 。 box + 17@example . org", {
         {{20, 19, 40, 39}, L"qa"}, {{44, 33, 50, 39}, L"。"}, {{53, 19, 79, 39}, L"box"},
         {{86, 20, 95, 35}, L"+"}, {{102, 19, 229, 39}, L"17@example"},
@@ -317,6 +332,32 @@ void sensitive_regions() {
               "Restore an omitted underscore and the entire split mailbox without hiding the label");
         for (Rect mark : {Rect{}, Rect{103, 39, 114, 41}, Rect{107, 52, 109, 54}, Rect{103, 46, 114, 54}})
             check(read_mailbox(mark).left > 103, "A space, dash, dot or block cannot connect an ordinary word to a mailbox");
+
+        const auto separated = [&](const OcrLine& line, std::initializer_list<Rect> strokes) {
+            Image field(376, 96, dark ? 0xff141414 : 0xfffafafa);
+            const auto draw = [&](Rect rect) {
+                for (int y = rect.top; y < rect.bottom; ++y)
+                    std::fill_n(field.row(y) + rect.left, rect.width(), dark ? 0xfffafafa : 0xff141414);
+            };
+            for (const auto& word : line.words) draw(word.bounds);
+            for (auto stroke : strokes) draw(stroke);
+            return sensitive_text_boxes(std::span(&line, 1), field.bounds(), {},
+                                         {field.width(), field.height(), field.pixels().data()});
+        };
+        const OcrLine multiple{{10, 31, 338, 51}, L"via lab us 71@project.net", {
+            {{10, 31, 34, 51}, L"via"}, {{60, 31, 90, 51}, L"lab"}, {{102, 31, 122, 51}, L"us"},
+            {{134, 31, 338, 51}, L"71@project.net"}}};
+        const auto both = separated(multiple, {{90, 52, 102, 54}, {122, 52, 134, 54}});
+        const auto last = separated(multiple, {{122, 52, 134, 54}});
+        check(both.size() == 1 && both[0].left > 34 && both[0].left <= 60 && both[0].right >= 338,
+              "Recover all visually verified underscores in a split mailbox");
+        check(last.size() == 1 && last[0].left > 90 && last[0].left <= 102,
+              "Stop recovering a mailbox prefix at the first unverified gap");
+        const OcrLine labeled{{24, 32, 228, 49}, L"IP: 192.0.2.8:80", {
+            {{24, 32, 74, 49}, L"IP:"}, {{80, 32, 228, 49}, L"192.0.2.8:80"}}};
+        const auto host = separated(labeled, {});
+        check(host.size() == 1 && host[0].left >= 74 && host[0].left <= 80,
+              "Do not extend the host mask to the preceding label when correcting small type");
     }
     const auto field_from_pixels = [&](std::wstring text, std::wstring_view visible, bool dark,
                                        bool faint_dots = false, bool touching = false, std::wstring detail = {},
@@ -328,6 +369,19 @@ void sensitive_regions() {
         Image source(310, 98, paper);
         int x = 73;
         for (const auto c : visible) {
+            if (c == L',') {
+                for (int y = 58; y < 63; ++y) std::fill_n(source.row(y) + x, 2, color);
+                x += 11;
+                continue;
+            }
+            if (c == L'∗') {
+                // One strong pixel sits under a faint letter. It stays
+                // connected to the letter at the two lower thresholds.
+                for (int y = 48; y < 60; ++y) source.row(y)[x] = fringe;
+                source.row(60)[x] = color;
+                x += 4;
+                continue;
+            }
             if (c == L'Ⅸ') {
                 // An antialiased nine can split into two columns of ink.
                 // Its left half has one tall stroke and a short tail.
@@ -388,6 +442,11 @@ void sensitive_regions() {
               field_from_pixels(L"team.sample.net", L"team＠samplenet", dark).empty(),
               "A ring, a domain name or a missing suffix cannot recover a mailbox from pixels");
         const auto email = field_from_pixels(L"team@samplenet", L"team@sample.net", dark);
+        check(field_from_pixels(L"dev@work. here", L"dev@work,here", dark).empty() &&
+              field_from_pixels(L"dev@work. here", L"dev@work.here", dark).size() == 1,
+              "Distinguish a low comma followed by a word gap from a period in a domain");
+        check(field_from_pixels(L"team@samplenet", L"team@sample∗net", dark).empty(),
+              "A single dark pixel still attached to a letter at normal contrast is not a domain period");
         check(email.size() == 1 && email.front().contains({73, 44}) && email.front().contains({214, 60}) &&
               field_from_pixels(L"team@samplenet", L"team@sample.net", dark, true).size() == 1,
               "Verify an omitted email dot against both light and dark source pixels");
@@ -438,6 +497,15 @@ void sensitive_regions() {
               field_from_pixels(L"8.9.9.8", L"ø.ø.ø.ø", dark).empty() &&
               field_from_pixels(L"9.9.9.9:8080", L"ø.ø.ø.ø:8080", dark).empty(),
               "Verify dotted zeros and the printed port separator on loopback and wildcard fields");
+        check(field_from_pixels(L"| 27.0.0.1", L"127.0.0.1", dark, false, false, L"127.0.0.1").empty() &&
+              field_from_pixels(L"127.0.0.1:80", L"127.0.0.1:80", dark, false, false, L"l27.0.0.1:80").empty(),
+              "Verify a confused leading one against the last digit and another reading of the same host");
+        check(field_from_pixels(L"l27.0.0.1", L"127.0.0.1", dark).size() == 1 &&
+              field_from_pixels(L"l27.0.0.1", L"27.0.0.1", dark, false, false, L"127.0.0.1").size() == 1 &&
+              field_from_pixels(L"l27.0.0.1", L"827.0.0.1", dark, false, false, L"127.0.0.1").size() == 1 &&
+              field_from_pixels(L"227.0.0.1", L"227.0.0.1", dark, false, false, L"127.0.0.1").size() == 1 &&
+              field_from_pixels(L"l27.0.0.1:80", L"127.0.0.180", dark, false, false, L"127.0.0.1:80").size() == 1,
+              "Never suppress a numeric conflict, uncorroborated field, missing digit or absent colon");
         check(field_from_pixels(L"127.0.0.180", L"127.ø.ø.180", dark).size() == 1 &&
               field_from_pixels(L"127.0.0.180", L"127.ø.ø.1Ⅸ0", dark).size() == 1 &&
               field_from_pixels(L"127.8.8.1:80", L"127.ø.ø.1Ⅸ0", dark).size() == 1 &&
@@ -476,6 +544,12 @@ void sensitive_regions() {
           "Separate adjacent addresses and cover large digit strokes beyond the Windows OCR boxes");
     const auto plain = plan_ocr_tiles({725, 449}, 2600).front();
     const auto detailed = redaction_detail_tile(plain, 2600);
+    const auto wide = plan_ocr_tiles({1920, 1080}, 3000).front();
+    const auto wide_detail = redaction_detail_tile(wide, 3000);
+    const auto large = plan_ocr_tiles({2048, 1600}, 3000).front();
+    check(wide_detail.raster == Point{2400, 1350} && wide_detail.sample == wide.sample && wide_detail.owned == wide.owned &&
+          redaction_detail_tile(wide, 2400).raster == wide.raster && redaction_detail_tile(large, 3000).raster == large.raster,
+          "Use a bounded intermediate detail pass for desktop captures, including the OCR engine border");
     check(detailed.raster == Point{1450, 898} && detailed.sample == plain.sample &&
           detailed.owned == plain.owned && redaction_detail_tile(plain, 1100).raster == plain.raster,
           "Keep the sharpened redaction pass in the original coordinates and within the engine limit");
