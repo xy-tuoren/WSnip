@@ -218,7 +218,11 @@ void verify(HWND source, DWORD pid, HWND owner, Mode mode, bool allow_copy) {
     bool recommend = true;
     on_worker([&] { result = explicit_selected_text(source, focus, {}, &recommend); });
     const bool dispatched = allow_copy && (mode == Immediate || mode == Late || mode == ChangeFocus || mode == OtherApp || mode == Rich);
-    check(SendMessageW(source, dispatch_count, 0, 0) == prior + (dispatched ? 1 : 0), "Run only one enabled text Copy command");
+    const auto sent = SendMessageW(source, dispatch_count, 0, 0) - prior;
+    if (sent != (dispatched ? 1 : 0))
+        std::cerr << "Copy case " << mode << " allowed=" << allow_copy << " dispatched=" << sent
+                  << " focused=" << (foreground_text_focus(source) == focus) << '\n';
+    check(sent == (dispatched ? 1 : 0), "Run only one enabled text Copy command");
     check(result == (dispatched && (mode == Immediate || mode == Rich) ? selected : L""),
           "Use only a timely result from the original text control");
     check(recommend == (dispatched && mode == Immediate), "Recommend only successfully restored plain-text menu copies");

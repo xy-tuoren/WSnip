@@ -1,5 +1,5 @@
 name: Windows 11 ARM64 desktop
-run-name: Windows 11 desktop · ${{ inputs.evaluation_client && 'x64 evaluation guests' || inputs.test_x64 && 'x64 on Arm' || 'native ARM64' }} · ${{ inputs.settings_views && 'settings views' || inputs.repeat_edge && 'rebound x10' || 'full suite' }}
+run-name: Windows 11 desktop · ${{ inputs.evaluation_client && 'x64 evaluation guests' || inputs.test_x64 && 'x64 on Arm' || 'native ARM64' }} · ${{ inputs.settings_views && 'settings views' || inputs.repeat_edge && 'rebound x10' || inputs.menu_checks && 'menu checks' || 'full suite' }}
 on:
   workflow_dispatch:
     inputs:
@@ -13,6 +13,10 @@ on:
         default: false
       settings_views:
         description: Inspect synthetic settings and crosshairs on a private hosted desktop
+        type: boolean
+        default: false
+      menu_checks:
+        description: Repeat capture, explicit Copy and portable menu checks on disposable desktops
         type: boolean
         default: false
       repeat_edge:
@@ -59,6 +63,8 @@ jobs:
             $targets = @('--target', 'WSnipSettingsTests', 'WSnipAnnotationEditorTests', 'WSnipTextFormatTests', 'WSnipOcrReviewTests')
           } elseif ('${{ inputs.repeat_edge }}' -eq 'true') {
             $targets = @('--target', 'WSnipScrollDesktopTests')
+          } elseif ('${{ inputs.menu_checks }}' -eq 'true') {
+            $targets = @('--target', 'WSnip', 'WSnipAnnotationEditorTests', 'WSnipSelectionCopyTests')
           }
           cmake --build build --config Release --parallel @targets
           if ($LASTEXITCODE -ne 0) { throw 'Could not build the native test cases.' }
@@ -132,37 +138,47 @@ jobs:
           }
           $catalog = & $ctest @common -L desktop --show-only=json-v1 | ConvertFrom-Json
           if ($LASTEXITCODE -ne 0 -or $catalog.tests.Count -eq 0) { throw 'No desktop tests registered.' }
-          $report = [ordered]@{}
-          foreach ($test in $catalog.tests) {
-            $name = $test.name
-            if (Test-Path -LiteralPath foreground-tests.log) { Remove-Item -LiteralPath foreground-tests.log }
-            Write-Host "::group::$name"
-            # The direct window capture item requires the Default input desktop on this runner.
-            if ($name -eq 'WSnipWindowCaptureTests') {
-              $output = & $ctest @common -R "^$name$" --verbose
-              $report[$name] = $LASTEXITCODE
-              $output
-              if ($output -match '[*][*][*]Skipped') { $report[$name] = 77 }
-            } else {
-              & $launcher $ctest @common -R "^$name$" --verbose
-              $report[$name] = $LASTEXITCODE
-              if (Test-Path -LiteralPath foreground-tests.log) {
-                Get-Content -LiteralPath foreground-tests.log
-                if (Select-String -Path foreground-tests.log -Pattern '[*][*][*]Skipped') { $report[$name] = 77 }
-              } else { $report[$name] = -1 }
-            }
-            Write-Host "::endgroup::"
+          if ('${{ inputs.menu_checks }}' -eq 'true') {
+            $catalog.tests = @($catalog.tests | Where-Object { $_.name -in 'WSnipCaptureToolsDesktopTests','WSnipSelectionCopyTests' })
+            if ($catalog.tests.Count -ne 2) { throw 'Capture or Copy fixture missing.' }
           }
-          $probe = (Resolve-Path 'desktop-build/Release/WSnipPortableDesktopTests.exe').Path
-          $portable = (Resolve-Path 'build/Release/WSnip.exe').Path
-          if (Test-Path -LiteralPath foreground-tests.log) { Remove-Item -LiteralPath foreground-tests.log }
-          Write-Host '::group::WSnipPortableDesktopTests'
-          & $launcher $probe $portable
-          $report['WSnipPortableDesktopTests'] = $LASTEXITCODE
-          if (Test-Path -LiteralPath foreground-tests.log) {
-            Get-Content -LiteralPath foreground-tests.log
-          } else { $report['WSnipPortableDesktopTests'] = -1 }
-          Write-Host '::endgroup::'
+          $report = [ordered]@{}
+          $rounds = if ('${{ inputs.menu_checks }}' -eq 'true') { 1..3 } else { 1 }
+          foreach ($round in $rounds) {
+            $prefix = if ($round -gt 1) { "Repeat${round}_" } else { '' }
+            foreach ($test in $catalog.tests) {
+              $name = $test.name
+              $key = $prefix + $name
+              if (Test-Path -LiteralPath foreground-tests.log) { Remove-Item -LiteralPath foreground-tests.log }
+              Write-Host "::group::$key"
+              # The direct window capture item requires the Default input desktop on this runner.
+              if ($name -eq 'WSnipWindowCaptureTests') {
+                $output = & $ctest @common -R "^$name$" --verbose
+                $report[$key] = $LASTEXITCODE
+                $output
+                if ($output -match '[*][*][*]Skipped') { $report[$key] = 77 }
+              } else {
+                & $launcher $ctest @common -R "^$name$" --verbose
+                $report[$key] = $LASTEXITCODE
+                if (Test-Path -LiteralPath foreground-tests.log) {
+                  Get-Content -LiteralPath foreground-tests.log
+                  if (Select-String -Path foreground-tests.log -Pattern '[*][*][*]Skipped') { $report[$key] = 77 }
+                } else { $report[$key] = -1 }
+              }
+              Write-Host "::endgroup::"
+            }
+            $probe = (Resolve-Path 'desktop-build/Release/WSnipPortableDesktopTests.exe').Path
+            $portable = (Resolve-Path 'build/Release/WSnip.exe').Path
+            if (Test-Path -LiteralPath foreground-tests.log) { Remove-Item -LiteralPath foreground-tests.log }
+            $key = $prefix + 'WSnipPortableDesktopTests'
+            Write-Host "::group::$key"
+            & $launcher $probe $portable
+            $report[$key] = $LASTEXITCODE
+            if (Test-Path -LiteralPath foreground-tests.log) {
+              Get-Content -LiteralPath foreground-tests.log
+            } else { $report[$key] = -1 }
+            Write-Host '::endgroup::'
+          }
           $report | ConvertTo-Json
           if ($report.Values -ne 0) { throw 'The full foreground matrix contains failed or skipped tests.' }
 

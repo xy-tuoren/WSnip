@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <dwmapi.h>
 #include "environment.hpp"
+#include "menu_input.hpp"
 #include "../../src/win/messages.hpp"
 #include "../../src/win/settings_control_ids.hpp"
 
@@ -327,15 +328,17 @@ void test(const wchar_t* file) {
     require_input_desktop();
     check(SetCursorPos(work.left + 52, work.top + 48) != FALSE, "Place the tray menu inside the test desktop");
     check(PostMessageW(host, wsnip::win::tray_event, 0, MAKELPARAM(WM_CONTEXTMENU, 1)) != FALSE, "Open the tray popup");
-    const auto menu = app.shown(L"#32768");
+    HWND menu{};
+    wait_for([&] { menu = app.find(L"#32768"); return menu != nullptr; }, "The tray popup did not appear");
     GUITHREADINFO thread_info{};
     thread_info.cbSize = sizeof(thread_info);
     const DWORD menu_thread = GetWindowThreadProcessId(menu, nullptr);
     wait_for([&] { return GetGUIThreadInfo(menu_thread, &thread_info) && (thread_info.flags & GUI_INMENUMODE); },
              "The application must own a live menu");
-    key_press(VK_HOME);
-    key_press(VK_RETURN);
-    const auto from_tray = app.shown(selection);
+    check(desktop_test::choose_menu_edge(host, menu, false, 1), "Navigate to the region command in the tray popup");
+    HWND from_tray{};
+    wait_for([&] { from_tray = app.find(selection); return from_tray != nullptr; },
+             "Tray selection did not start region capture");
     check(!IsWindowVisible(menu), "Dismiss the menu before selecting a region");
     dismiss(from_tray);
     closed();

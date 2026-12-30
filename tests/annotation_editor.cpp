@@ -1,5 +1,6 @@
 #include "loopback_http.hpp"
 #include "hosted-desktop/environment.hpp"
+#include "hosted-desktop/menu_input.hpp"
 #include "win/overlay.hpp"
 #include "win/image_io.hpp"
 
@@ -609,13 +610,10 @@ void test_save_menu(HWND host, Rect frame, const Image& panel, bool views) {
                             }
                         }
                         if (GetForegroundWindow() != input.window || !IsWindowVisible(popup)) continue;
-                        INPUT keys[4]{};
-                        for (auto& key : keys) key.type = INPUT_KEYBOARD;
-                        keys[0].ki.wVk = keys[1].ki.wVk = cancel ? VK_ESCAPE : chinese ? VK_END : VK_HOME;
-                        keys[2].ki.wVk = keys[3].ki.wVk = VK_RETURN;
-                        keys[1].ki.dwFlags = keys[3].ki.dwFlags = KEYEVENTF_KEYUP;
-                        const UINT entries = cancel ? 2 : 4;
-                        if (SendInput(entries, keys, sizeof(INPUT)) == entries) return captured;
+                        const bool sent = cancel ? desktop_test::menu_key(input.window, popup, VK_ESCAPE)
+                            : desktop_test::choose_menu_edge(input.window, popup, chinese, chinese ? 100 : 1);
+                        if (!sent) PostMessageW(input.window, WM_CANCELMODE, 0, 0);
+                        return sent && captured;
                     }
                 } while (GetTickCount64() < until);
                 PostMessageW(input.window, WM_CANCELMODE, 0, 0);
@@ -642,11 +640,12 @@ void test_save_menu(HWND host, Rect frame, const Image& panel, bool views) {
         check(accessible_text(input.window, false) == label, "Reach the localized folder menu with Tab");
         choose(false, [&] { input.key(chinese ? VK_RETURN : VK_DOWN); });
         const auto result = overlay.take_result();
-        check(result && result->action == (chinese ? Output::SaveAs : Output::Save) &&
-              (chinese ? result->save_folder.empty() : result->save_folder == prefs.folder) &&
-              result->image.bounds() == original.bounds() &&
-              std::ranges::equal(result->image.pixels(), original.pixels()),
-              "Return the chosen destination and unchanged pixels without writing any user file");
+        check(result.has_value(), "A highlighted save choice must produce a result");
+        check(result->action == (chinese ? Output::SaveAs : Output::Save), "Return the highlighted save action");
+        check(chinese ? result->save_folder.empty() : result->save_folder == prefs.folder,
+              "Only a quick folder choice returns an explicit destination");
+        check(result->image.bounds() == original.bounds(), "Preserve the crop dimensions through the save popup");
+        check(std::ranges::equal(result->image.pixels(), original.pixels()), "Keep the save popup out of exported pixels");
     }
     std::puts("Bilingual save menu passed Escape, Tab, default folder and Save as checks.");
 }
