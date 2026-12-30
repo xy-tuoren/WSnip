@@ -67,6 +67,15 @@ std::array<Settings::Segment, 3> Settings::measure_segments(HWND control, HDC dc
         return total;
     };
     int total = measure(selected);
+    if (total > width && GetDlgCtrlID(control) == GifRecordingPresetId) {
+        // Keep the full unit in the native list and its accessibility value.
+        // On the compact strip the row title already identifies size and FPS.
+        for (auto& item : items) {
+            const auto unit = item.name.find(L" px");
+            if (unit != std::wstring::npos) item.name.erase(unit, 3);
+        }
+        total = measure(selected);
+    }
     const bool detail = total > width;
     if (detail) total = measure(detail_font_);
     RestoreDC(dc, saved);

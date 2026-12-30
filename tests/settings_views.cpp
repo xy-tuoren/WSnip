@@ -86,6 +86,18 @@ void inspect_capture_fields(Settings& settings, const Preferences& prefs, const 
     settle(&settings);
     save_view(window, prefix + L"delay");
 
+    SetFocus(GetDlgItem(window, RecordingAudioTracksId));
+    settle(&settings);
+    for (const auto id : {GifRecordingPresetId, Mp4QualityId, Mp4RateId})
+        click_settings_button(settings, GetDlgItem(window, id), true);
+    saved.load();
+    const RecordingDefaults chosen{GifRecordingPreset::Crisp, RecordingQuality::Original, RecordingFrameRate::Display};
+    check(prefs.recording_defaults == chosen && saved.recording_defaults == chosen,
+          "The rightmost segment must save each recording default at minimum width");
+    check(SetCursorPos(2, 2) != FALSE, "Leave the recording choices");
+    settle(&settings);
+    save_view(window, prefix + L"recording");
+
     const int history = prefs.capture_history_limit;
     const int duration = prefs.notification_tenths;
     SetFocus(GetDlgItem(window, NotificationDurationId));

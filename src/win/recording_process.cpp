@@ -108,6 +108,7 @@ bool RecordingProcess::start(HWND tray, Rect region, const Preferences& prefs) t
     shared.language = prefs.language;
     shared.cursor = prefs.recording_cursor;
     shared.format = prefs.recording_format;
+    shared.defaults = prefs.recording_defaults;
     shared.audio_tracks = prefs.recording_audio_tracks;
     run->exit_wait = CreateThreadpoolWait(Running::exited, run.get(), nullptr);
     if (!run->exit_wait) return false;

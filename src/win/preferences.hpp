@@ -72,6 +72,7 @@ struct Preferences {
     RecordingAudioTrackMode recording_audio_tracks{RecordingAudioTrackMode::Mixed};
     ColorFormat inspection_color_format{ColorFormat::Hex};
     RecordingFormat recording_format{RecordingFormat::Gif};
+    RecordingDefaults recording_defaults;
     std::wstring preferred_speech_voice;
     bool save_at_100_percent{};
     OcrPresentation ocr_presentation{OcrPresentation::Automatic};

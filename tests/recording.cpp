@@ -273,9 +273,26 @@ void timing_and_pixels() {
     check(recording_size({1, 21}, options) == Point{}, "subpixel chroma regions are rejected");
     options.frames_per_second = 0;
     check(recording_rate(options, 144) == 120 && recording_rate(options, 75) == 75, "display rate is bounded");
+    check(recording_rate(options, 144, {3840, 2160}) == 60 && recording_rate(options, 144, {1440, 2560}) == 120 &&
+          recording_rate(options, 144, {1440, 2562}) == 60 && recording_rate(options, 50, {3840, 2160}) == 50,
+          "The panel and encoder apply the native rate limit to the actual output size");
     options.format = RecordingFormat::Gif;
     check(recording_size({125, 155}, options) == Point{125, 155}, "GIF preserves odd dimensions");
     check(recording_rate(options, 144) == 12, "GIF sampling uses the selected quality budget");
+    check(recording_size({2400, 1200}, options) == Point{960, 480}, "The default GIF preset uses a 960 px long side");
+    constexpr int widths[]{720, 960, 1280, 720, 1080, 1600};
+    constexpr int rates[]{10, 12, 15, 8, 12, 16};
+    for (size_t i = 0; i < std::size(widths); ++i) {
+        options.gif_preset = static_cast<GifRecordingPreset>(i);
+        check(recording_rate(options, 120) == rates[i] &&
+              recording_size({3200, 1600}, options) == Point{widths[i], widths[i] / 2} &&
+              recording_size({1600, 3200}, options) == Point{widths[i] / 2, widths[i]},
+              "Use matching GIF resolution and cadence in either direction, including previous presets");
+    }
+    check(recording_size({3200, 3200}, options) == Point{1385, 1385}, "Rounding must respect the GIF area limit");
+    options.gif_preset = static_cast<GifRecordingPreset>(-1);
+    check(recording_rate(options, 120) == 12 && recording_size({2400, 1200}, options) == Point{960, 480},
+          "An out-of-range GIF preset cannot index past the table");
 
     RecordingClock clock;
     clock.resume(50);

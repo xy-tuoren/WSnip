@@ -719,6 +719,22 @@ void Settings::command(int id, WORD notice, HWND control) {
             const auto code = static_cast<int>(SendMessageW(control, CB_GETITEMDATA, selection, 0));
             if (!capture_tool_choice(code)) return;
             prefs_.capture_tool_id = code;
+        } else if (id == GifRecordingPresetId || id == Mp4QualityId || id == Mp4RateId) {
+            if (selection > 2) return;
+            const auto update = [&](auto& field, auto next) {
+                if (field == next) return;
+                const auto previous = std::exchange(field, next);
+                if (prefs_.save()) return;
+                field = previous;
+                SendMessageW(control, CB_SETCURSEL, static_cast<WPARAM>(previous), 0);
+                MessageBoxW(hwnd_, prefs_.label(L"无法保存录屏参数。", L"Couldn't save recording settings."),
+                            L"WSnip", MB_OK | MB_ICONWARNING);
+            };
+            auto& defaults = prefs_.recording_defaults;
+            if (id == GifRecordingPresetId) update(defaults.gif, static_cast<GifRecordingPreset>(selection));
+            else if (id == Mp4QualityId) update(defaults.mp4, static_cast<RecordingQuality>(selection));
+            else update(defaults.rate, static_cast<RecordingFrameRate>(selection));
+            return;
         } else if (id == TranslateWindowPositionId) {
             if (selection <= static_cast<int>(TranslateWindowPosition::FixedPosition))
                 prefs_.translate_window_position = static_cast<TranslateWindowPosition>(selection);

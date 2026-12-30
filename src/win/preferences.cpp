@@ -82,6 +82,7 @@ void Preferences::load() {
         // Before PreferencesV1, options were individual values under the product key.
         HKEY legacy{};
         recording_format = RecordingFormat::Gif;
+        recording_defaults = {};
         inspection_color_format = ColorFormat::Hex;
         if (RegOpenKeyExW(HKEY_CURRENT_USER, product_key, 0, KEY_QUERY_VALUE, &legacy) == ERROR_SUCCESS) {
             recording_format = RecordingFormat::Mp4;

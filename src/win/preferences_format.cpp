@@ -214,6 +214,7 @@ std::string encode_preferences(const Preferences& settings, PreferencesScope sco
         settings.input_translation_target < 0 || settings.input_translation_target > reverse_last_translation_target ||
         settings.inspection_color_format < ColorFormat::Hex || settings.inspection_color_format > ColorFormat::Hsv ||
         (settings.recording_format != RecordingFormat::Gif && settings.recording_format != RecordingFormat::Mp4) ||
+        !settings.recording_defaults.valid() ||
         (!settings.translation_style.empty() && (settings.translation_target <= 0 || settings.translation_target > automatic_translation_target || !valid_translation_style(settings.translation_style))) ||
         (!settings.input_translation_style.empty() && (settings.input_translation_target <= 0 || settings.input_translation_target > automatic_translation_target || !valid_translation_style(settings.input_translation_style))) ||
         settings.capture_radius_percent < 0 || settings.capture_radius_percent > 100 ||
@@ -240,6 +241,9 @@ std::string encode_preferences(const Preferences& settings, PreferencesScope sco
     output.number("recordingAudioTracks", settings.recording_audio_tracks);
     output.number("inspectionColorFormat", settings.inspection_color_format);
     output.number("recordingFormat", settings.recording_format);
+    output.number("gifRecordingPreset", settings.recording_defaults.gif);
+    output.number("mp4Quality", settings.recording_defaults.mp4);
+    output.number("mp4Rate", settings.recording_defaults.rate);
     output.boolean("saveAt100Percent", settings.save_at_100_percent);
     output.number("ocrPresentation", settings.ocr_presentation);
     output.number("ocrAutoLines", settings.ocr_auto_review.max_silent_lines);
@@ -411,7 +415,11 @@ bool decode_preferences(std::string_view bytes, PreferencesScope scope, Preferen
     if (scope == PreferencesScope::Local) {
         draft.inspection_color_format = ColorFormat::Hex;
         draft.recording_format = RecordingFormat::Mp4;
+        draft.recording_defaults = {};
     }
+    if (!number(L"gifRecordingPreset", 0, static_cast<int>(GifRecordingPreset::Crisp), draft.recording_defaults.gif) ||
+        !number(L"mp4Quality", 0, static_cast<int>(RecordingQuality::Original), draft.recording_defaults.mp4) ||
+        !number(L"mp4Rate", 0, static_cast<int>(RecordingFrameRate::Display), draft.recording_defaults.rate)) return false;
     auto& mark = draft.watermark_preset;
     mark = {};
     const std::span canvas(draft.canvas_keys);

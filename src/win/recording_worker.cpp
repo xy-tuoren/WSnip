@@ -309,11 +309,7 @@ HRESULT RecordingWorker::run(HWND recipient, Rect region, RecordingOptions optio
     Apartment com;
     if (FAILED(com.status)) return com.status;
     const auto size = recording_size({region.width(), region.height()}, options);
-    int rate = recording_rate(options, display_rate);
-    // Avoid H.264 Level saturation on 4K/5K high-refresh displays when Display Native FPS is chosen.
-    if (options.format == RecordingFormat::Mp4 && options.frames_per_second == 0 && std::max(size.x, size.y) > 2560) {
-        rate = std::min(rate, 60);
-    }
+    const int rate = recording_rate(options, display_rate, size);
     const auto interval = std::chrono::nanoseconds(1'000'000'000 / rate);
     Encoder encoder;
     SoundTrack audio;

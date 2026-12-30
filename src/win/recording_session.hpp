@@ -54,6 +54,7 @@ private:
     void arm_visual_timer();
     void tick_visuals();
     void stop_visuals();
+    void load_format_choices();
     void read_options();
     void format_changed(WORD notice);
     bool configuring() const { return stage_ == Stage::Configure || stage_ == Stage::Adjust; }
@@ -102,6 +103,8 @@ private:
     const Preferences& prefs_;
     std::function<bool(RecordingFormat)> remember_format_;
     RecordingFormat committed_format_;
+    RecordingFrameRate mp4_rate_{RecordingFrameRate::Fps30};
+    RecordingAudio mp4_audio_{RecordingAudio::None};
     bool format_list_open_{}, format_save_failed_{}, controls_need_space_{};
     Stage stage_{Stage::Configure};
     RecordingOptions options_;

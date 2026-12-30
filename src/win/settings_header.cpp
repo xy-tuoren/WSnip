@@ -76,6 +76,10 @@ void Settings::release_header() {
                 header_.accessibility->ClearHwndProps(button, msaa::client_id, CHILDID_SELF, &msaa::description, 1);
         }
         constexpr std::array numeric{msaa::name, msaa::description};
+        for (const auto id : {GifRecordingPresetId, Mp4QualityId, Mp4RateId})
+            if (const auto control = GetDlgItem(hwnd_, id))
+                header_.accessibility->ClearHwndProps(control, msaa::client_id, CHILDID_SELF,
+                                                      numeric.data(), static_cast<int>(numeric.size()));
         for (const auto& ids : capture_numbers)
             for (const auto id : {ids.edit, ids.decrease, ids.increase})
                 if (const auto control = GetDlgItem(hwnd_, id))

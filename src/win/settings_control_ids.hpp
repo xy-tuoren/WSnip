@@ -29,6 +29,7 @@ enum ControlId {
     ModelPresetLabel, ModelAdvanced, TranslationNameLabel, PasteTranslationKey, RevealTranslationKey, TranslationServiceHeading,
     TranslationServiceSubtitle, DelayIncreaseId, DelayDecreaseId, HistoryDecreaseId, NotificationDecreaseId,
     DelayUnitId, HistoryUnitId, NotificationUnitId,
+    GifRecordingPresetId, Mp4QualityId, Mp4RateId,
 };
 static_assert(TranslationTmtRegion < ShortcutFirst);
 
@@ -65,6 +66,7 @@ constexpr bool settings_footer_item(int id) {
 constexpr bool settings_segmented(int id) {
     switch (id) {
     case AppearanceId: case SurfaceStyleId: case SnapId: case FullscreenActionId:
+    case GifRecordingPresetId: case Mp4QualityId: case Mp4RateId:
     case QuickPreviewId: case ShelfTriggerId: case ScreenshotTranslationReviewId:
     case TranslateWindowPositionId: case OcrPresentationId: case SelectionPositionId: case SelectionSearchId:
         return true;

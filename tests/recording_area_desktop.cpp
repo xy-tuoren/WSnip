@@ -2,12 +2,14 @@
 #include "win/recording_session.hpp"
 #include "win/screen.hpp"
 #include "win/selection_view.hpp"
+#include "hosted-desktop/synthetic_view.hpp"
 
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <oleacc.h>
 #include <cstdio>
 #include <stdexcept>
+#include <string_view>
 
 using namespace wsnip;
 using namespace wsnip::win;
@@ -128,6 +130,87 @@ void drag(RecordingSession& session, Point start, Point end, HWND editor) {
     check(SendInput(1, &click, sizeof(click)) && until(session, [&] { return GetCapture() != editor; }), "Release the recording area");
 }
 
+void choose_option(HWND panel, int id, int row) {
+    const auto combo = GetDlgItem(panel, id);
+    check(IsWindowEnabled(combo) && SendMessageW(combo, CB_SETCURSEL, row, 0) == row, "Choose an available recording option");
+    SendMessageW(panel, WM_COMMAND, MAKEWPARAM(id, CBN_SELCHANGE), reinterpret_cast<LPARAM>(combo));
+}
+
+void check_choice_widths(HWND panel) {
+    const auto dpi = static_cast<int>(GetDpiForWindow(panel));
+    for (const int id : {330, 331, 332, 333}) {
+        const auto control = GetDlgItem(panel, id);
+        RECT area{};
+        check(GetClientRect(control, &area) != FALSE, "Measure the recording picker");
+        const auto dc = GetDC(control);
+        check(dc != nullptr, "Measure the recording picker font");
+        const auto old = SelectObject(dc, reinterpret_cast<HFONT>(SendMessageW(control, WM_GETFONT, 0, 0)));
+        const auto count = SendMessageW(control, CB_GETCOUNT, 0, 0);
+        bool fits = count > 0;
+        for (int index = 0; index < count && fits; ++index) {
+            const auto length = SendMessageW(control, CB_GETLBTEXTLEN, index, 0);
+            wchar_t value[64]{};
+            SIZE text{};
+            fits = length > 0 && length < static_cast<LRESULT>(std::size(value)) &&
+                   SendMessageW(control, CB_GETLBTEXT, index, reinterpret_cast<LPARAM>(value)) == length &&
+                   GetTextExtentPoint32W(dc, value, static_cast<int>(length), &text) &&
+                   text.cx + MulDiv(9, dpi, 96) + MulDiv(24, dpi, 96) <= area.right;
+        }
+        if (old) SelectObject(dc, old);
+        ReleaseDC(control, dc);
+        check(fits, "Every recording option must fit to the left of the dropdown arrow");
+    }
+}
+
+void verify_options(HWND host, Point origin, bool chinese, bool views) {
+    const Rect initial{origin.x + 60, origin.y + 85, origin.x + 320, origin.y + 252};
+    Preferences prefs;
+    prefs.language = chinese ? Language::Chinese : Language::English;
+    prefs.appearance = chinese ? Appearance::Dark : Appearance::Light;
+    prefs.recording_format = RecordingFormat::Gif;
+    prefs.recording_defaults = {GifRecordingPreset::Crisp, RecordingQuality::Standard, RecordingFrameRate::Fps60};
+    bool allow_save = true;
+    RecordingSession session(host, initial, prefs, {}, [&](RecordingFormat) { return allow_save; });
+    check(session.open(), "Open the recording presets");
+    const auto panel = session.window();
+    session.focus_controls();
+    const auto field = [panel](int id) { return GetDlgItem(panel, id); };
+    const auto row = [&](int id) { return SendMessageW(field(id), CB_GETCURSEL, 0, 0); };
+    const auto select = [&](int id, int index) { choose_option(panel, id, index); };
+    const std::wstring prefix = chinese ? L"zh-dark-" : L"en-light-";
+    check(row(330) == 1 && row(331) == 2 && caption(field(332)) == L"15 FPS" && row(333) == 0,
+          "Open the GIF preset selected in General without MP4 audio");
+    check_choice_widths(panel);
+    if (views) desktop_test::save_view(panel, prefix + L"gif-panel");
+    select(330, 0);
+    check(row(331) == 0 && row(332) == 1 && row(333) == 0, "Load MP4 quality and frame rate with silent audio");
+    check_choice_widths(panel);
+    if (views) desktop_test::save_view(panel, prefix + L"video-panel");
+    select(331, 2);
+    select(332, 2);
+    select(333, 2); // Selection only. This fixture never starts recording.
+    select(330, 1);
+    check(row(331) == 2 && !IsWindowEnabled(field(332)) && !IsWindowEnabled(field(333)) && row(333) == 0,
+          "Switching to GIF hides the MP4 microphone selection");
+    int index = 0;
+    for (const auto& preset : gif_recording_profiles) {
+        select(331, index++);
+        check(caption(field(332)) == std::to_wstring(preset.fps) + L" FPS" &&
+              caption(field(331)).find(std::to_wstring(preset.long_side)) != std::wstring::npos,
+              "Show the correct long edge and effective frame rate of each silent GIF preset");
+    }
+    select(331, 0);
+    allow_save = false;
+    select(330, 0);
+    check(row(330) == 1 && row(331) == 0 && caption(field(332)) == L"10 FPS" && row(333) == 0,
+          "A rejected format change must restore every GIF control");
+    allow_save = true;
+    select(330, 0);
+    check(row(331) == 2 && row(332) == 2 && row(333) == 2 && IsWindowEnabled(field(332)) && IsWindowEnabled(field(333)),
+          "Keep MP4 choices separate from the GIF options in this session");
+    check(session.temporary().empty(), "Inspect options without opening an output file");
+}
+
 void run(HWND host, Point origin, bool record, const std::filesystem::path& staging) {
     const Rect initial{origin.x + 60, origin.y + 85, origin.x + 320, origin.y + 252};
     if (record) {
@@ -146,11 +229,7 @@ void run(HWND host, Point origin, bool record, const std::filesystem::path& stag
     const auto start = FindWindowExW(panel, nullptr, L"Button", prefs.label(L"录制", L"Record"));
     check(adjust && start && accessible_name(adjust) == caption(adjust), "Read the localized Adjust area action via MSAA");
     check(GetNextDlgTabItem(panel, start, TRUE) == adjust, "Adjust precedes Record in keyboard traversal");
-    const auto choose = [&](int id, int row) {
-        const auto combo = GetDlgItem(panel, id);
-        SendMessageW(combo, CB_SETCURSEL, row, 0);
-        SendMessageW(panel, WM_COMMAND, MAKEWPARAM(id, CBN_SELCHANGE), reinterpret_cast<LPARAM>(combo));
-    };
+    const auto choose = [&](int id, int row) { choose_option(panel, id, row); };
     choose(331, 2); choose(332, 1); choose(333, 2);
     if (record) SendMessageW(start, BM_CLICK, 0, 0);
     SendMessageW(adjust, BM_CLICK, 0, 0);
@@ -174,7 +253,8 @@ void run(HWND host, Point origin, bool record, const std::filesystem::path& stag
     check(until(session, [&] { return GetTickCount64() - before >= 3150; }) && IsWindowVisible(editor) && session.temporary().empty(),
           "The interrupted countdown cannot start an encoder");
     choose(330, 1); // GIF disables the selected microphone. No real audio is captured.
-    check(!IsWindowEnabled(GetDlgItem(panel, 333)), "Editing the format updates the audio controls");
+    check(!IsWindowEnabled(GetDlgItem(panel, 333)) && SendDlgItemMessageW(panel, 333, CB_GETCURSEL, 0, 0) == 0 &&
+          caption(GetDlgItem(panel, 332)) == L"12 FPS", "GIF displays a silent 12 FPS preset before the actual recording");
     auto expected = initial.offset(19, 11);
     const auto center = handle_point(initial, Handle::None);
     drag(session, center, {center.x + 19, center.y + 11}, editor);
@@ -227,8 +307,11 @@ void run(HWND host, Point origin, bool record, const std::filesystem::path& stag
 }
 } // namespace
 
-int main() {
-    if (!GetEnvironmentVariableW(L"WSNIP_DESKTOP_TESTS", nullptr, 0)) return 77;
+int main(int argc, char** argv) {
+    const bool views = argc == 2 && std::string_view(argv[1]) == "--hosted-views";
+    if (views) {
+        if (!desktop_test::hosted_view_desktop() || !SetEnvironmentVariableW(L"WSNIP_QA_ALLOW_CAPTURE", L"1")) return 2;
+    } else if (argc != 1 || !GetEnvironmentVariableW(L"WSNIP_DESKTOP_TESTS", nullptr, 0)) return 77;
     try {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         check(SUCCEEDED(OleInitialize(nullptr)), "Initialize desktop COM");
@@ -248,6 +331,15 @@ int main() {
         POINT client{};
         check(ClientToScreen(host, &client) != FALSE, "Locate the pattern in physical screen pixels");
         const Point origin{client.x, client.y};
+        if (views) check(SetCursorPos(work.left + 2, work.top + 2) != FALSE, "Leave the private panel");
+        verify_options(host, origin, true, views);
+        verify_options(host, origin, false, views);
+        std::puts("Bilingual GIF and MP4 options, frame rates and format rollback passed");
+        if (views) {
+            DestroyWindow(host);
+            OleUninitialize();
+            return 0;
+        }
         const auto staging = std::filesystem::temp_directory_path() / (L"WSnip-area-test-" + std::to_wstring(GetCurrentProcessId()));
         run(host, origin, false, staging);
         run(host, origin, true, staging);

@@ -38,11 +38,16 @@ Rect recording_panel_bounds(Rect region, Rect work, Point panel_size, int gap) {
     return {inner_x, inner_y, inner_x + width, inner_y + height};
 }
 
+static GifRecordingProfile gif_profile(GifRecordingPreset preset) {
+    const auto index = static_cast<size_t>(preset);
+    return gif_recording_profiles[index < gif_recording_profiles.size() ? index : static_cast<size_t>(GifRecordingPreset::Balanced)];
+}
+
 Point recording_size(Point source, RecordingOptions options) {
     if (source.x < 2 || source.y < 2) return {};
     const bool gif = options.format == RecordingFormat::Gif;
-    const int side = options.quality == RecordingQuality::Standard ? (gif ? 720 : 1280) :
-                     options.quality == RecordingQuality::High ? (gif ? 1080 : 1920) : (gif ? 1600 : 4096);
+    const int side = gif ? gif_profile(options.gif_preset).long_side :
+                     options.quality == RecordingQuality::Standard ? 1280 : options.quality == RecordingQuality::High ? 1920 : 4096;
     const auto max_area = gif ? 1600.0 * 1200 : 4096.0 * 2304;
     const double scale = std::min({1.0, static_cast<double>(side) / std::max(source.x, source.y),
         std::sqrt(max_area / (static_cast<double>(source.x) * source.y))});
@@ -51,13 +56,17 @@ Point recording_size(Point source, RecordingOptions options) {
         // NV12 is 4:2:0. Floor to an even pixel without exceeding the codec's size budget.
         return std::max(2, static_cast<int>(value * scale) & ~1);
     };
-    return {dimension(source.x), dimension(source.y)};
+    const Point size{dimension(source.x), dimension(source.y)};
+    if (gif && size.x * size.y > max_area)
+        return {static_cast<int>(source.x * scale), static_cast<int>(source.y * scale)};
+    return size;
 }
 
-int recording_rate(RecordingOptions options, int display_rate) {
-    if (options.format == RecordingFormat::Gif)
-        return options.quality == RecordingQuality::Standard ? 8 : options.quality == RecordingQuality::High ? 12 : 16;
-    return options.frames_per_second == 0 ? std::clamp(display_rate, 24, 120) : options.frames_per_second == 60 ? 60 : 30;
+int recording_rate(RecordingOptions options, int display_rate, Point output_size) {
+    if (options.format == RecordingFormat::Gif) return gif_profile(options.gif_preset).fps;
+    if (options.frames_per_second != 0) return options.frames_per_second == 60 ? 60 : 30;
+    // Use the same H.264 budget for the configuration preview and the encoder.
+    return std::clamp(display_rate, 24, std::max(output_size.x, output_size.y) > 2560 ? 60 : 120);
 }
 
 uint32_t recording_bitrate(Point size, int fps, RecordingQuality quality) {

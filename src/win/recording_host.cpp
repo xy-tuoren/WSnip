@@ -26,6 +26,7 @@ public:
         prefs_.language = shared.language;
         prefs_.recording_cursor = shared.cursor;
         prefs_.recording_format = shared.format;
+        prefs_.recording_defaults = shared.defaults;
         prefs_.recording_audio_tracks = shared.audio_tracks;
         prefs_.folder = read_path(shared.folder);
     }

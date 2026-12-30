@@ -1110,8 +1110,8 @@ void Settings::pick_llm_preset() {
     refresh_provider_console_button();
     SetFocus(GetDlgItem(hwnd_, preset.group == LlmPresetGroup::Local ? TranslationModel : TranslationKey));
     if (preset.group == LlmPresetGroup::Local)
-        translation_status(L"已填入本地预设。请核对模型名称，本地服务无需密钥时可留空。",
-                           L"Check the local model name. Leave the key blank if the server does not require one.");
+        translation_status(L"请核对本地模型名称，仅在服务要求时填写密钥。",
+                           L"Check the model name. Enter a key only if required.");
     else if (!*preset.endpoint)
         translation_status(L"请填写接口地址和模型名称，按服务要求填写密钥。",
                            L"Enter the endpoint, model name and any key required by the service.");

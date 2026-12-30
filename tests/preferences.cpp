@@ -18,7 +18,11 @@
 using namespace wsnip::win;
 using wsnip::ColorFormat;
 using wsnip::FormulaWrap;
+using wsnip::GifRecordingPreset;
+using wsnip::RecordingDefaults;
 using wsnip::RecordingFormat;
+using wsnip::RecordingFrameRate;
+using wsnip::RecordingQuality;
 
 void selection_prompt_tests();
 
@@ -408,10 +412,12 @@ void format_preferences() {
     Preferences prefs;
     prefs.load();
     prefs.delay_seconds = 38;
+    prefs.recording_defaults = {GifRecordingPreset::Crisp, RecordingQuality::Original, RecordingFrameRate::Display};
     check(prefs.remember_inspection_color_format(ColorFormat::Hsl) && prefs.remember_recording_format(RecordingFormat::Gif),
           "Save picker choices with the current tray settings");
     Preferences loaded;
     loaded.load();
+    check(loaded.recording_defaults == prefs.recording_defaults, "Reopen independent GIF, MP4 and rate defaults");
     check(loaded.inspection_color_format == ColorFormat::Hsl && loaded.recording_format == RecordingFormat::Gif && loaded.delay_seconds == 38,
           "Reopen both format choices after loading the registry");
     for (const auto scope : {PreferencesScope::Local, PreferencesScope::Portable}) {
@@ -423,9 +429,20 @@ void format_preferences() {
                       loaded.recording_format == recording, "Round-trip each color and recording format");
             }
         }
+        for (int gif = 0; gif < 3; ++gif) {
+            for (int mp4 = 0; mp4 < 3; ++mp4) {
+                for (int rate = 0; rate < 3; ++rate) {
+                    prefs.recording_defaults = {static_cast<GifRecordingPreset>(gif), static_cast<RecordingQuality>(mp4),
+                                                static_cast<RecordingFrameRate>(rate)};
+                    loaded.recording_defaults = {};
+                    check(decode_preferences(encode_preferences(prefs, scope), scope, loaded) &&
+                          loaded.recording_defaults == prefs.recording_defaults, "Round-trip every recording setting combination");
+                }
+            }
+        }
         const auto encoded = encode_preferences(prefs, scope);
         auto older = encoded;
-        for (const auto field : {std::string_view{"inspectionColorFormat"}, std::string_view{"recordingFormat"}}) {
+        for (const std::string_view field : {"inspectionColorFormat", "recordingFormat", "gifRecordingPreset", "mp4Quality", "mp4Rate"}) {
             const auto key = std::string("  \"") + std::string(field) + "\": ";
             const auto start = older.find(key);
             check(start != older.npos, "Include the format in the settings file");
@@ -442,11 +459,18 @@ void format_preferences() {
                 auto broken = encoded;
                 broken.replace(value, 1, "2");
                 check(!decode_preferences(broken, scope, loaded), "Recording has exactly two formats");
+            } else if (field != "inspectionColorFormat") {
+                auto broken = encoded;
+                broken.replace(value, 1, "3");
+                check(!decode_preferences(broken, scope, loaded), "Only the three settings presets are portable");
             }
         }
         loaded.inspection_color_format = ColorFormat::Rgb;
         loaded.recording_format = RecordingFormat::Gif;
+        loaded.recording_defaults = prefs.recording_defaults;
         check(decode_preferences(older, scope, loaded), "Read settings from before picker memory");
+        check(loaded.recording_defaults == (scope == PreferencesScope::Local ? RecordingDefaults{} : prefs.recording_defaults),
+              "Legacy profiles initialize defaults and old portable backups preserve the destination defaults");
         check(loaded.inspection_color_format == (scope == PreferencesScope::Local ? ColorFormat::Hex : ColorFormat::Rgb) &&
               loaded.recording_format == (scope == PreferencesScope::Local ? RecordingFormat::Mp4 : RecordingFormat::Gif),
               "Migrate old installations and preserve destination choices on portable import");

@@ -28,6 +28,7 @@ struct Shared {
     Language language{};
     bool cursor{};
     RecordingFormat format{};
+    RecordingDefaults defaults;
     RecordingAudioTrackMode audio_tracks{RecordingAudioTrackMode::Mixed};
     Request request{};
     HRESULT status{};

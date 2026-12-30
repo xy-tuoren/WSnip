@@ -425,10 +425,16 @@ void check_capture_fields(Settings& settings, Preferences& prefs) {
         SendMessageW(msg.hwnd, WM_KEYUP, key, 0xc0000001);
     };
     const auto typed = [&](int id, const wchar_t* value) {
-        SetFocus(field(id));
-        SetWindowTextW(field(id), value);
+        // A service desktop can make IsWindowVisible false for its entire
+        // lifetime. Require both controls' own visibility and keep any live view.
+        const auto edit = field(id);
+        const auto visible = IsWindowVisible(window);
+        SetFocus(edit);
+        SetWindowTextW(edit, value);
         press(id, VK_RETURN);
-        check(GetFocus() == field(id) && IsWindowVisible(window), "Confirm a capture value without leaving its edit");
+        check(edit && GetFocus() == edit && field(id) == edit && (GetWindowLongPtrW(window, GWL_STYLE) & WS_VISIBLE) &&
+              (GetWindowLongPtrW(edit, GWL_STYLE) & WS_VISIBLE) && visible_in_form(window, edit) &&
+              (!visible || IsWindowVisible(window)), "Confirm a capture value without leaving its edit");
     };
     typed(DelayId, L"17");
     Preferences saved;
@@ -495,6 +501,35 @@ void check_capture_fields(Settings& settings, Preferences& prefs) {
     saved.load();
     check(prefs.watermark == L"WSnip" && saved.watermark == prefs.watermark && GetWindowTextLengthW(field(WatermarkId)) == 5,
           "Show and save the default watermark when the input is empty");
+}
+
+void check_recording_choices(Settings& settings, Preferences& prefs) {
+    const auto window = settings.window();
+    const auto field = [window](int id) { return GetDlgItem(window, id); };
+    const auto set = [&](int id, int choice) {
+        const auto control = field(id);
+        check(control && (GetWindowLongPtrW(control, GWL_STYLE) & WS_TABSTOP) &&
+              SendMessageW(control, CB_GETCOUNT, 0, 0) == 3 && !control_caption(control).empty(),
+              "Expose three named recording presets to the keyboard");
+        check(SendMessageW(control, CB_SETCURSEL, choice, 0) == choice, "Select a recording preset");
+        SendMessageW(window, WM_COMMAND, MAKEWPARAM(id, CBN_SELCHANGE), reinterpret_cast<LPARAM>(control));
+    };
+    const auto original_format = prefs.recording_format;
+    for (int i = 0; i < 3; ++i) {
+        set(GifRecordingPresetId, i);
+        set(Mp4QualityId, (i + 1) % 3);
+        set(Mp4RateId, (i + 2) % 3);
+        Preferences saved;
+        saved.load();
+        const RecordingDefaults expected{static_cast<GifRecordingPreset>(i), static_cast<RecordingQuality>((i + 1) % 3),
+                                         static_cast<RecordingFrameRate>((i + 2) % 3)};
+        check(prefs.recording_defaults == expected && saved.recording_defaults == expected &&
+              prefs.recording_format == original_format, "Save GIF, MP4 quality and rate independently of the panel format");
+    }
+    check(settings.open(1) && settings.open(0), "Reopen recording defaults");
+    check(SendMessageW(field(GifRecordingPresetId), CB_GETCURSEL, 0, 0) == 2 &&
+          SendMessageW(field(Mp4QualityId), CB_GETCURSEL, 0, 0) == 0 &&
+          SendMessageW(field(Mp4RateId), CB_GETCURSEL, 0, 0) == 1, "Restore all three recording settings after tab changes");
 }
 
 void scale_while_editing(Settings& settings, Preferences& prefs) {
@@ -634,6 +669,7 @@ void settings_presentation(bool chinese) {
     check(prefs.surface_style == SurfaceStyle::Frosted, "Update surface style when selected");
     shrink_and_scroll(settings);
     scale_while_editing(settings, prefs);
+    check_recording_choices(settings, prefs);
     check_capture_fields(settings, prefs);
     if (!high_contrast()) {
         const auto box = GetDlgItem(window, WatermarkId);

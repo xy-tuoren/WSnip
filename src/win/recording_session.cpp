@@ -124,8 +124,9 @@ bool RecordingSession::build_controls() {
     };
     const std::array names{prefs_.label(L"格式", L"Format"), prefs_.label(L"画质", L"Quality"),
                            prefs_.label(L"帧率", L"Frame rate"), prefs_.label(L"声音", L"Audio")};
-    const std::array lefts{10, 76, 185, 269};
-    const std::array rights{68, 177, 261, 422};
+    // Reserve the space occupied by the drop arrow even for 跟随屏幕.
+    const std::array lefts{10, 80, 189, 285};
+    const std::array rights{72, 181, 277, 422};
     for (size_t i = 0; i < combos_.size(); ++i) {
         labels_[i] = child(L"STATIC", names[i], SS_NOPREFIX, {lefts[i], 9, rights[i], 27});
         combos_[i] = child(L"COMBOBOX", L"", WS_TABSTOP | CBS_DROPDOWNLIST, {lefts[i], 31, rights[i], 163}, 330 + static_cast<int>(i));
@@ -135,20 +136,16 @@ bool RecordingSession::build_controls() {
     const auto add = [&](HWND combo, const wchar_t* title) { SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(title)); };
     add(combos_[0], L"MP4");
     add(combos_[0], L"GIF");
-    add(combos_[1], prefs_.label(L"标准", L"Standard"));
-    add(combos_[1], prefs_.label(L"高清", L"High"));
-    add(combos_[1], prefs_.label(L"原始尺寸优先", L"Original size"));
-    add(combos_[2], L"30 FPS");
-    add(combos_[2], L"60 FPS");
-    add(combos_[2], prefs_.label(L"跟随屏幕", L"Display"));
     add(combos_[3], prefs_.label(L"无声", L"Silent"));
     add(combos_[3], prefs_.label(L"系统声音", L"System audio"));
     add(combos_[3], prefs_.label(L"麦克风", L"Microphone"));
-    add(combos_[3], prefs_.label(L"系统声音与麦克风", L"System audio + mic"));
+    add(combos_[3], prefs_.label(L"系统声音与麦克风", L"System + mic"));
     SendMessageW(combos_[0], CB_SETCURSEL, static_cast<WPARAM>(committed_format_), 0);
-    SendMessageW(combos_[1], CB_SETCURSEL, 1, 0);
-    SendMessageW(combos_[2], CB_SETCURSEL, 0, 0);
-    SendMessageW(combos_[3], CB_SETCURSEL, 0, 0);
+    const auto defaults = prefs_.recording_defaults.valid() ? prefs_.recording_defaults : RecordingDefaults{};
+    options_.quality = defaults.mp4;
+    options_.gif_preset = defaults.gif;
+    mp4_rate_ = defaults.rate;
+    load_format_choices();
     status_label_ = child(L"STATIC", L"", SS_NOPREFIX | SS_CENTERIMAGE | SS_ENDELLIPSIS, {});
     adjust_hint_ = child(L"STATIC", prefs_.label(L"拖动框内移动，拖动手柄缩放。方向键移动，Shift+方向键缩放，回车录制。",
         L"Drag to move or resize. Arrows move, Shift+arrows resize, Enter records."), SS_NOPREFIX, {12, 93, 422, 116});
@@ -159,15 +156,58 @@ bool RecordingSession::build_controls() {
     return status_label_ && adjust_hint_ && SetWindowSubclass(buttons_[StartPause], pause_button_proc, 1, 0);
 }
 
+void RecordingSession::load_format_choices() {
+    const auto add = [&](size_t index, const std::wstring& label) {
+        SendMessageW(combos_[index], CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+    };
+    SendMessageW(combos_[1], CB_RESETCONTENT, 0, 0);
+    SendMessageW(combos_[2], CB_RESETCONTENT, 0, 0);
+    const bool video = committed_format_ == RecordingFormat::Mp4;
+    if (video) {
+        SetWindowTextW(labels_[1], prefs_.label(L"画质", L"Quality"));
+        add(1, prefs_.label(L"标准", L"Standard"));
+        add(1, prefs_.label(L"高清", L"High"));
+        add(1, prefs_.label(L"原画", L"Original"));
+        add(2, L"30 FPS");
+        add(2, L"60 FPS");
+        add(2, prefs_.label(L"跟随屏幕", L"Display"));
+        SendMessageW(combos_[1], CB_SETCURSEL, static_cast<WPARAM>(options_.quality), 0);
+        SendMessageW(combos_[2], CB_SETCURSEL, static_cast<WPARAM>(mp4_rate_), 0);
+    } else {
+        SetWindowTextW(labels_[1], prefs_.label(L"长边 / 帧率", L"Max px / FPS"));
+        for (const auto& profile : gif_recording_profiles) {
+            add(1, std::to_wstring(profile.long_side) + L" / " + std::to_wstring(profile.fps));
+            add(2, std::to_wstring(profile.fps) + L" FPS");
+        }
+        SendMessageW(combos_[1], CB_SETCURSEL, static_cast<WPARAM>(options_.gif_preset), 0);
+        SendMessageW(combos_[2], CB_SETCURSEL, static_cast<WPARAM>(options_.gif_preset), 0);
+    }
+    // A GIF must never display the previous microphone or MP4 frame rate.
+    // Keep the user's MP4 audio choice only until this recording panel closes.
+    SendMessageW(combos_[3], CB_SETCURSEL, video ? static_cast<WPARAM>(mp4_audio_) : 0, 0);
+    EnableWindow(combos_[2], video);
+    EnableWindow(combos_[3], video);
+}
+
 void RecordingSession::read_options() {
     const auto selection = [&](size_t field, LRESULT max) {
         return std::clamp<LRESULT>(SendMessageW(combos_[field], CB_GETCURSEL, 0, 0), 0, max);
     };
-    options_.format = selection(0, 1) == 1 ? RecordingFormat::Gif : RecordingFormat::Mp4;
-    options_.quality = static_cast<RecordingQuality>(selection(1, 2));
-    options_.frames_per_second = std::array{30, 60, 0}[selection(2, 2)];
+    options_.format = committed_format_;
     options_.show_cursor = prefs_.recording_cursor;
-    options_.audio = options_.format == RecordingFormat::Mp4 ? static_cast<RecordingAudio>(selection(3, 3)) : RecordingAudio::None;
+    if (options_.format == RecordingFormat::Gif) {
+        const auto preset = selection(1, static_cast<LRESULT>(gif_recording_profiles.size() - 1));
+        options_.gif_preset = static_cast<GifRecordingPreset>(preset);
+        options_.audio = RecordingAudio::None;
+        options_.frames_per_second = recording_rate(options_, display_rate_);
+        SendMessageW(combos_[2], CB_SETCURSEL, static_cast<WPARAM>(preset), 0);
+    } else {
+        options_.quality = static_cast<RecordingQuality>(selection(1, 2));
+        mp4_rate_ = static_cast<RecordingFrameRate>(selection(2, 2));
+        options_.frames_per_second = std::array{30, 60, 0}[static_cast<size_t>(mp4_rate_)];
+        mp4_audio_ = static_cast<RecordingAudio>(selection(3, 3));
+        options_.audio = mp4_audio_;
+    }
 }
 
 void RecordingSession::format_changed(WORD notice) {
@@ -185,7 +225,10 @@ void RecordingSession::format_changed(WORD notice) {
         const auto format = static_cast<RecordingFormat>(index);
         if (format != committed_format_) {
             format_save_failed_ = !remember_format_(format);
-            if (!format_save_failed_) committed_format_ = format;
+            if (!format_save_failed_) {
+                committed_format_ = format;
+                load_format_choices();
+            }
         }
         break;
     }
@@ -210,12 +253,7 @@ void RecordingSession::refresh() {
         ShowWindow(labels_[i], setup ? SW_SHOWNA : SW_HIDE);
         ShowWindow(combos_[i], setup ? SW_SHOWNA : SW_HIDE);
     }
-    if (setup) {
-        read_options();
-        const bool video = options_.format == RecordingFormat::Mp4;
-        EnableWindow(combos_[2], video);
-        EnableWindow(combos_[3], video);
-    }
+    if (setup) read_options();
     const auto place = [&](Button id, int x, int y, int w, const wchar_t* caption, bool visible) {
         const auto button = buttons_[id];
         SetWindowTextW(button, caption);
@@ -369,7 +407,7 @@ LRESULT RecordingSession::message(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_COMMAND:
         if (lp && drawing_command(wp)) return 0;
         if (configuring() && lp && reinterpret_cast<HWND>(lp) == combos_[0]) format_changed(HIWORD(wp));
-        else if (configuring() && HIWORD(wp) == CBN_SELCHANGE && lp) refresh();
+        else if (configuring() && lp && (HIWORD(wp) == CBN_SELCHANGE || HIWORD(wp) == CBN_CLOSEUP)) refresh();
         else if (HIWORD(wp) == BN_CLICKED && lp) {
             switch (LOWORD(wp) - button_base) {
             case AdjustArea: toggle_adjustment(); break;
@@ -632,7 +670,7 @@ void RecordingSession::tick() {
         const auto source = Point{region_.width(), region_.height()};
         const auto size = stage_ == Stage::Adjust ? source : recording_size(source, options_);
         status = std::to_wstring(size.x) + L" × " + std::to_wstring(size.y) + L" px";
-        if (stage_ == Stage::Configure) status += L"  ·  " + std::to_wstring(recording_rate(options_, display_rate_)) + L" FPS";
+        if (stage_ == Stage::Configure) status += L"  ·  " + std::to_wstring(recording_rate(options_, display_rate_, size)) + L" FPS";
         if (controls_need_space_) status = prefs_.label(L"请为操作栏留出框外空间", L"Leave room for controls");
         if (format_save_failed_) status = prefs_.label(L"录屏格式未能保存。", L"Couldn't save the recording format.");
     } else if (stage_ == Stage::Countdown) {

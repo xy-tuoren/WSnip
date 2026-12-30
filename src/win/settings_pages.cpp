@@ -173,9 +173,37 @@ void Settings::build_general() {
                        ES_AUTOHSCROLL | WS_TABSTOP, WatermarkId, WS_EX_CLIENTEDGE);
     SendMessageW(watermark_, EM_SETLIMITTEXT, watermark_text_limit, 0);
 
-    const int recording = section(L"录屏参数", L"Recording", 2);
-    check(RecordingCursorId, L"录屏显示鼠标光标", L"Show cursor in recordings", toggle(recording), prefs_.recording_cursor);
-    check(RecordingAudioTracksId, L"MP4 双音轨分轨", L"Separate MP4 audio tracks", toggle(recording + 44),
+    const int recording = section(L"录屏参数", L"Recording", 5);
+    const auto recording_choice = [&](int row, int id, const wchar_t* title, std::initializer_list<const wchar_t*> options,
+                                      int selected, const wchar_t* description) {
+        const int y = recording + 44 * row;
+        child(WC_STATICW, title, row_title(y), SS_CENTERIMAGE | SS_NOPREFIX);
+        choice(id, picker(y), options, selected);
+        if (header_.accessibility) {
+            const auto field = GetDlgItem(hwnd_, id);
+            header_.accessibility->SetHwndPropStr(field, msaa::client_id, CHILDID_SELF, msaa::name, title);
+            header_.accessibility->SetHwndPropStr(field, msaa::client_id, CHILDID_SELF, msaa::description, description);
+        }
+    };
+    const auto& defaults = prefs_.recording_defaults;
+    const auto gif_label = [](size_t index) {
+        const auto profile = gif_recording_profiles[index];
+        return std::to_wstring(profile.long_side) + L" px · " + std::to_wstring(profile.fps);
+    };
+    const std::array gif_labels{gif_label(0), gif_label(1), gif_label(2)};
+    recording_choice(0, GifRecordingPresetId, prefs_.label(L"GIF 清晰度与帧率", L"GIF size and FPS"),
+                     {gif_labels[0].c_str(), gif_labels[1].c_str(), gif_labels[2].c_str()}, static_cast<int>(defaults.gif),
+                     prefs_.label(L"最长边像素数和每秒帧数。GIF 不录音。", L"Maximum long edge in pixels and frames per second. GIFs are silent."));
+    recording_choice(1, Mp4QualityId, prefs_.label(L"MP4 清晰度", L"MP4 quality"),
+                     {prefs_.label(L"标准", L"Standard"), prefs_.label(L"高清", L"High"), prefs_.label(L"原画", L"Original")},
+                     static_cast<int>(defaults.mp4), prefs_.label(L"标准最长边 1280 像素，高清 1920 像素。原画受编码尺寸限制。",
+                     L"Standard limits the long edge to 1280 pixels and High to 1920. Original respects encoder limits."));
+    recording_choice(2, Mp4RateId, prefs_.label(L"MP4 录制帧率", L"MP4 frame rate"),
+                     {L"30 fps", L"60 fps", prefs_.label(L"跟随屏幕", L"Display")}, static_cast<int>(defaults.rate),
+                     prefs_.label(L"跟随屏幕最高 120 帧，输出长边大于 2560 像素时最高 60 帧。",
+                                  L"Display uses up to 120 fps, or 60 fps for output longer than 2560 pixels."));
+    check(RecordingCursorId, L"录屏显示鼠标光标", L"Show cursor in recordings", toggle(recording + 132), prefs_.recording_cursor);
+    check(RecordingAudioTracksId, L"MP4 双音轨分轨", L"Separate MP4 audio tracks", toggle(recording + 176),
           prefs_.recording_audio_tracks == RecordingAudioTrackMode::SeparateTracks);
 
     const int shelf = section(L"命名、贴图与反馈", L"Naming, pins and feedback", 7);
